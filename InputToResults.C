@@ -39,6 +39,8 @@ void InputToResults(bool ispO=true, bool isMC=false, const char *caseName = "nom
   if (strcmp(methodName, "sideBands") == 0 || strcmp(methodName, "sideBand") == 0) doSideBands = true;
   if (doSplot && doSideBands) { cout << "[ERROR] cannot perform SPLOT and SIDEBANDS methods simultaneously" << endl; return; }
 
+  std::cout << "[DEBUG] : MC = " << isMC << std::endl;
+
   if (fitMass1D) {
     // TODO: instead of adding bools to function, add a string methodName
     // TODO: in inputUtils I create a data set for the mass with cuts in the peak range. This should be changed for the sidebands
@@ -199,6 +201,10 @@ void signalExtraction(bool ispO, bool isMC, const char *caseName, const char *me
       double fGaus1_tauzRes_err;
       double fGaus2_tauzRes;
       double fGaus2_tauzRes_err;
+      double fb_tauzSig;
+      double fb_tauzSig_err;
+      double lambdaDssNpr_tauzSig;
+      double lambdaDssNpr_tauzSig_err;
     };
     vector<FitSummaryRow> fitSummary;
 
@@ -393,6 +399,10 @@ void signalExtraction(bool ispO, bool isMC, const char *caseName, const char *me
     summaryRow.fGaus1_tauzRes_err = getResult("fGaus1_tauzRes_err");
     summaryRow.fGaus2_tauzRes = getResult("fGaus2_tauzRes");
     summaryRow.fGaus2_tauzRes_err = getResult("fGaus2_tauzRes_err");
+    summaryRow.fb_tauzSig = getResult("fb_tauzSig");
+    summaryRow.fb_tauzSig_err = getResult("fb_tauzSig_err");
+    summaryRow.lambdaDssNpr_tauzSig = getResult("lambdaDssNpr_tauzSig");
+    summaryRow.lambdaDssNpr_tauzSig_err = getResult("lambdaDssNpr_tauzSig_err");
 
     fitSummary.push_back(summaryRow);
 
@@ -478,11 +488,13 @@ void signalExtraction(bool ispO, bool isMC, const char *caseName, const char *me
     << "sigma3_tauzRes (ns)\t"
     << "fGaus0_tauzRes\t"
     << "fGaus1_tauzRes\t"
-    << "fGaus2_tauzRes"
+    << "fGaus2_tauzRes\t"
+    << "fb_tauzSig\t"
+    << "lambdaDssNpr_tauzSig"
     << "\n";
 
   // Case name on second row
-  tsvFile << caseName << "\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\n";
+  tsvFile << caseName << "\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\n";
 
   // Data rows
   tsvFile << std::setprecision(5);
@@ -511,7 +523,9 @@ void signalExtraction(bool ispO, bool isMC, const char *caseName, const char *me
       << row.sigma3_tauzRes << " (" << row.sigma3_tauzRes_err << ")" << "\t"
       << row.fGaus0_tauzRes << " (" << row.fGaus0_tauzRes_err << ")" << "\t"
       << row.fGaus1_tauzRes << " (" << row.fGaus1_tauzRes_err << ")" << "\t"
-      << row.fGaus2_tauzRes << " (" << row.fGaus2_tauzRes_err << ")"
+      << row.fGaus2_tauzRes << " (" << row.fGaus2_tauzRes_err << ")" << "\t"
+      << row.fb_tauzSig << " (" << row.fb_tauzSig_err << ")" << "\t"
+      << row.lambdaDssNpr_tauzSig << " (" << row.lambdaDssNpr_tauzSig_err << ")"
       << "\n";
   }
   tsvFile.close();
@@ -784,8 +798,8 @@ results_npr->GetYaxis()->SetRangeUser(0, maxNpr * 1.2);
   TLatex* textCut_fb = cutTextResult(ispO, axisName,xText, yText, incMinCent, incMaxCent, incMinPt, incMaxPt, incMaxRap, incMinRap, incMinChi2, incMaxChi2, diffChi2);
   textAlice_fb->Draw();
   textCut_fb->Draw();
-  cfb->SaveAs(Form("output/results_%s%s_FB_vs%s_%s%s.pdf", ispO?"pO":"OO", isMC?"_MC":"", axisName.c_str(), caseName, rangeName.c_str()));
-
+  string outDirName = Form("output/outputFits_%s%s_%s", ispO?"pO":"OO", isMC?"_MC":"", caseName);
+  cfb->SaveAs(Form("%s/0results_%s%s_FB_vs%s_%s%s.pdf", outDirName.c_str(), ispO?"pO":"OO", isMC?"_MC":"", axisName.c_str(), caseName, rangeName.c_str()));
   
   TCanvas *cpr = new TCanvas("cpr", "", 800, 800);
   cpr->cd();
@@ -794,7 +808,7 @@ results_npr->GetYaxis()->SetRangeUser(0, maxNpr * 1.2);
   TLatex* textCut_pr = cutTextResult(ispO, axisName,xText, yText, incMinCent, incMaxCent, incMinPt, incMaxPt, incMaxRap, incMinRap, incMinChi2, incMaxChi2, diffChi2);
   textAlice_pr->Draw();
   textCut_pr->Draw("same");
-  cpr->SaveAs(Form("output/results_%s%s_PR_vs%s_%s%s.pdf", ispO?"pO":"OO", isMC?"_MC":"", axisName.c_str(), caseName, rangeName.c_str()));
+  cpr->SaveAs(Form("%s/0results_%s%s_PR_vs%s_%s%s.pdf", outDirName.c_str(), ispO?"pO":"OO", isMC?"_MC":"", axisName.c_str(), caseName, rangeName.c_str()));
 
   TCanvas *cnpr = new TCanvas("cnpr", "", 800, 800);
   cnpr->cd();
@@ -803,7 +817,7 @@ results_npr->GetYaxis()->SetRangeUser(0, maxNpr * 1.2);
   TLatex* textCut_npr = cutTextResult(ispO, axisName,xText, yText, incMinCent, incMaxCent, incMinPt, incMaxPt, incMaxRap, incMinRap, incMinChi2, incMaxChi2, diffChi2);
   textAlice_npr->Draw("same");
   textCut_npr->Draw("same");
-  cnpr->SaveAs(Form("output/results_%s%s_NPR_vs%s_%s%s.pdf", ispO?"pO":"OO", isMC?"_MC":"", axisName.c_str(), caseName, rangeName.c_str()));
+  cnpr->SaveAs(Form("%s/0results_%s%s_NPR_vs%s_%s%s.pdf", outDirName.c_str(), ispO?"pO":"OO", isMC?"_MC":"", axisName.c_str(), caseName, rangeName.c_str()));
   
   fHist->Close();
 }

@@ -17,6 +17,9 @@
 #include <TCanvas.h>
 #include <TLatex.h>
 #include <TLine.h>
+#include <array>
+#include <sstream>
+#include <iomanip>
 
 #include "RooCategory.h"
 #include "RooNumIntConfig.h"
@@ -53,62 +56,298 @@ bool setParameters(map<string, string> row, struct KinCuts& cut, map<string, str
 bool addParameters(string InputFile,  vector< struct KinCuts >& cutVector, vector< map<string, string> >&  parIniVector);
 
 
-std::array<RooDataSet*, 4> createDataset(bool ispO, bool isMC, const char *methodName) {
-  bool doSplot = false; bool doSideBands = false;
-  if (strcmp(methodName, "sPlot") == 0) doSplot = true;
-  if (strcmp(methodName, "sideBands") == 0) doSideBands = true;
+struct MatchingPtBin {
+  double ptMin;
+  double ptMax;
+  double maxChi2Match1;
+  double maxChi2Match2;
+};
 
-  TChain *fChain = getInputTree(Form("inputFiles/input_%s_%s.txt", isMC ? "MC" : "data", ispO ? "pO" : "OO"), "O2rtdimuonall");
+struct AssociationHistograms {
+  TH1D* mass[3] = {nullptr, nullptr, nullptr};
+  TH1D* tauz[3] = {nullptr, nullptr, nullptr};
+};
 
-  Float_t fMass; fChain->SetBranchAddress("fMass", &fMass);
-  Float_t fPt; fChain->SetBranchAddress("fPt", &fPt);
-  Float_t fEta; fChain->SetBranchAddress("fEta", &fEta);
-  Float_t fEta1; fChain->SetBranchAddress("fEta1", &fEta1);
-  Float_t fEta2; fChain->SetBranchAddress("fEta2", &fEta2);
-  Float_t fPhi; fChain->SetBranchAddress("fPhi", &fPhi);
-  Int_t fSign; fChain->SetBranchAddress("fSign", &fSign);
-  Float_t fChi2pca; fChain->SetBranchAddress("fChi2pca", &fChi2pca);
-  Float_t fTauz; fChain->SetBranchAddress("fTauz", &fTauz);
-  Float_t fTauzErr; fChain->SetBranchAddress("fTauzErr", &fTauzErr);
-  Int_t fIsAmbig1; fChain->SetBranchAddress("fIsAmbig1", &fIsAmbig1);
-  Int_t fIsAmbig2; fChain->SetBranchAddress("fIsAmbig2", &fIsAmbig2);
-  
-  Float_t fChi2MatchMCHMFT1; fChain->SetBranchAddress("fChi2MatchMCHMFT1", &fChi2MatchMCHMFT1);
-  Float_t fChi2MatchMCHMFT2; fChain->SetBranchAddress("fChi2MatchMCHMFT2", &fChi2MatchMCHMFT2);
-  // Do the bottom part only for MC
-  auto fMcDecision = static_cast<uint32_t>(0); fChain->SetBranchAddress("fMcDecision", &fMcDecision);
-  UShort_t fMcMask1;
-  UShort_t fMcMask2;
-  Int_t fIsCorrectAssoc1;
-  Int_t fIsCorrectAssoc2;
-  if (isMC) {
-    fChain->SetBranchAddress("fMcMask1", &fMcMask1);
-    fChain->SetBranchAddress("fMcMask2", &fMcMask2);
-    fChain->SetBranchAddress("fIsCorrectAssoc1", &fIsCorrectAssoc1);
-    fChain->SetBranchAddress("fIsCorrectAssoc2", &fIsCorrectAssoc2);
+struct PtBinHistograms {
+  AssociationHistograms matching;
+  AssociationHistograms vertex;
+};
+
+static const char* associationLabels[3] = {
+  "true - true",
+  "true - fake / fake - true",
+  "fake - fake"
+};
+
+static const int associationColors[3] = {
+  kRed,
+  kGreen + 1,
+  kBlue
+};
+
+// Configure pT bins and matching chi2 cuts here.
+// Structure: {ptMin, ptMax, muon1 max matching chi2, muon2 max matching chi2}
+std::vector<MatchingPtBin> getMatchingPtBins() {
+  return {
+    {0.0,  1.0, 25.0, 25.0},
+    {1.0,  2.0, 25.0, 25.0},
+    {2.0,  4.0, 35.0, 35.0},
+    {4.0,  6.0, 40.0, 40.0},
+    {6.0, 12.0, 50.0, 50.0}
+  };
+}
+
+int getAssociationCategory(bool firstTrue, bool secondTrue) {
+  if (firstTrue && secondTrue) return 0;
+  if (firstTrue != secondTrue) return 1;
+  return 2;
+}
+
+int getVertexCategory(int first, int second) {
+  if ((first != 0 && first != 1) || (second != 0 && second != 1)) return -1;
+
+  return getAssociationCategory(first == 1, second == 1);
+}
+
+void fillAssociationHistograms(AssociationHistograms& hist, int category, double mass, double tauz) {
+  if (category < 0 || category > 2) return;
+
+  hist.mass[category]->Fill(mass);
+  hist.tauz[category]->Fill(tauz);
+}
+
+void drawAssociationPlot(
+  TH1D* const hist[3],
+  const TString& title,
+  const TString& xTitle,
+  const TString& outputFile,
+  const TString& cutDescription
+) {
+  TString canvasName = Form("c_%s", outputFile.Data());
+  canvasName.ReplaceAll("/", "_");
+  canvasName.ReplaceAll(".", "_");
+
+  TCanvas* canvas = new TCanvas(canvasName, title, 850, 650);
+  canvas->cd();
+
+  gPad->SetLogy();
+  gPad->SetTopMargin(0.16);
+  gPad->SetRightMargin(0.05);
+  gPad->SetLeftMargin(0.12);
+  gPad->SetBottomMargin(0.12);
+
+  // Determine the y-axis range from the actual histogram contents.
+  double maxEntries = 0.0;
+
+  for (int i = 0; i < 3; ++i) {
+    if (hist[i]) maxEntries = std::max(maxEntries, hist[i]->GetMaximum());
   }
 
+  // Avoid an invalid logarithmic range for empty histograms.
+  double yMin = 0.5;
+  double yMax = (maxEntries > 0.0) ? maxEntries * 5.0 : 5.0;
+
+  // Ensure a sensible minimum range for very low-statistics histograms.
+  yMax = std::max(yMax, 2.0);
+
+  TLegend* legend = new TLegend(0.59, 0.68, 0.89, 0.84);
+  legend->SetBorderSize(0);
+  legend->SetFillStyle(0);
+  legend->SetTextSize(0.033);
+
+  for (int i = 0; i < 3; ++i) {
+    hist[i]->SetTitle("");
+    hist[i]->SetStats(0);
+    hist[i]->SetLineColor(associationColors[i]);
+    hist[i]->SetLineWidth(2);
+    hist[i]->GetXaxis()->SetTitle(xTitle);
+    hist[i]->GetYaxis()->SetTitle("entries");
+    hist[i]->GetXaxis()->SetTitleSize(0.045);
+    hist[i]->GetYaxis()->SetTitleSize(0.045);
+    hist[i]->GetXaxis()->SetLabelSize(0.04);
+    hist[i]->GetYaxis()->SetLabelSize(0.04);
+    hist[i]->SetMinimum(yMin);
+    hist[i]->SetMaximum(yMax);
+
+    if (i == 0) hist[i]->Draw("hist");
+    else hist[i]->Draw("same hist");
+
+    legend->AddEntry(hist[i], associationLabels[i], "l");
+  }
+
+  legend->Draw();
+
+  // Display the pT bin and matching cuts on the plot.
+  TLatex annotation;
+  annotation.SetNDC();
+  annotation.SetTextFont(42);
+  annotation.SetTextSize(0.032);
+  annotation.DrawLatex(0.13, 0.94, cutDescription);
+
+  canvas->SaveAs(outputFile);
+
+  delete legend;
+  delete canvas;
+}
+
+void createPtBinHistograms(
+  const std::vector<MatchingPtBin>& bins,
+  std::vector<PtBinHistograms>& histograms
+) {
+  histograms.resize(bins.size());
+
+  for (size_t i = 0; i < bins.size(); ++i) {
+    const auto& bin = bins[i];
+
+    TString label = Form("pt_%g_%g", bin.ptMin, bin.ptMax);
+    label.ReplaceAll(".", "p");
+
+    for (int category = 0; category < 3; ++category) {
+      histograms[i].matching.mass[category] = new TH1D(
+        Form("hMatchingMass_%s_%d", label.Data(), category), "", 100, 2.4, 4.0
+      );
+
+      histograms[i].matching.tauz[category] = new TH1D(
+        Form("hMatchingTauz_%s_%d", label.Data(), category), "", 100, -0.02, 0.02
+      );
+
+      histograms[i].vertex.mass[category] = new TH1D(
+        Form("hVertexMass_%s_%d", label.Data(), category), "", 100, 2.4, 4.0
+      );
+
+      histograms[i].vertex.tauz[category] = new TH1D(
+        Form("hVertexTauz_%s_%d", label.Data(), category), "", 100, -0.02, 0.02
+      );
+    }
+  }
+}
+
+void savePtBinHistograms(
+  const std::vector<MatchingPtBin>& bins,
+  const std::vector<PtBinHistograms>& histograms,
+  bool ispO
+) {
+  TString system = ispO ? "pO" : "OO";
+  TString outputDir = Form("output/MC_matching_%s", system.Data());
+  gSystem->mkdir(outputDir, true);
+
+  for (size_t i = 0; i < bins.size(); ++i) {
+    const auto& bin = bins[i];
+    const auto& h = histograms[i];
+
+    TString label = Form("pt_%g_%g", bin.ptMin, bin.ptMax);
+    label.ReplaceAll(".", "p");
+
+    TString suffix = Form("%s_%s", system.Data(), label.Data());
+
+    // The same matching cuts are applied to both matching and vertex QA.
+    TString cutDescription = Form(
+      "%.1f < p_{T} < %.1f GeV/c,  #chi^{2}_{match,1} < %.1f,  #chi^{2}_{match,2} < %.1f",
+      bin.ptMin, bin.ptMax, bin.maxChi2Match1, bin.maxChi2Match2
+    );
+
+    drawAssociationPlot(
+      h.matching.mass,
+      Form("MFT-MCH matching, %s", suffix.Data()),
+      "mass [GeV/c^{2}]",
+      Form("%s/mass_matching_%s.pdf", outputDir.Data(), suffix.Data()),
+      cutDescription
+    );
+
+    drawAssociationPlot(
+      h.matching.tauz,
+      Form("MFT-MCH matching, %s", suffix.Data()),
+      "#tau_{z} [cm]",
+      Form("%s/tauz_matching_%s.pdf", outputDir.Data(), suffix.Data()),
+      cutDescription
+    );
+
+    drawAssociationPlot(
+      h.vertex.mass,
+      Form("Vertex association, %s", suffix.Data()),
+      "mass [GeV/c^{2}]",
+      Form("%s/mass_vertexAssoc_%s.pdf", outputDir.Data(), suffix.Data()),
+      cutDescription
+    );
+
+    drawAssociationPlot(
+      h.vertex.tauz,
+      Form("Vertex association, %s", suffix.Data()),
+      "#tau_{z} [cm]",
+      Form("%s/tauz_vertexAssoc_%s.pdf", outputDir.Data(), suffix.Data()),
+      cutDescription
+    );
+
+    cout << "[MC] pT " << bin.ptMin << "-" << bin.ptMax
+         << " GeV/c: matching chi2 cuts = "
+         << bin.maxChi2Match1 << ", " << bin.maxChi2Match2 << endl;
+  }
+}
+
+
+std::array<RooDataSet*, 4> createDataset(bool ispO, bool isMC, const char *methodName) {
+  bool doSplot = strcmp(methodName, "sPlot") == 0;
+  bool doSideBands = strcmp(methodName, "sideBands") == 0;
+
+  TChain* fChain = getInputTree(
+    Form("inputFiles/input_%s_%s.txt", isMC ? "MC" : "data", ispO ? "pO" : "OO"),
+    "O2rtdimuonall"
+  );
+
+  if (!fChain || fChain->GetEntries() == 0) {
+    std::cerr << "[ERROR] Input chain is empty." << std::endl;
+    return {nullptr, nullptr, nullptr, nullptr};
+  }
+
+  // Enable only the branches required by this analysis.
   fChain->SetBranchStatus("*", 0);
-  fChain->SetBranchStatus("fMass", 1);
-  fChain->SetBranchStatus("fPt", 1);
-  fChain->SetBranchStatus("fEta", 1);
-  fChain->SetBranchStatus("fEta1", 1);
-  fChain->SetBranchStatus("fEta2", 1);
-  fChain->SetBranchStatus("fPhi", 1);
-  fChain->SetBranchStatus("fSign", 1);
-  fChain->SetBranchStatus("fChi2pca", 1);
-  fChain->SetBranchStatus("fTauz", 1);
-  fChain->SetBranchStatus("fTauzErr", 1);
-  fChain->SetBranchStatus("fIsAmbig1", 1);
-  fChain->SetBranchStatus("fIsAmbig2", 1);
-  fChain->SetBranchStatus("fChi2MatchMCHMFT1", 1);
-  fChain->SetBranchStatus("fChi2MatchMCHMFT2", 1);
-  fChain->SetBranchStatus("fMcDecision", 1);
+
+  const char* commonBranches[] = {
+    "fMass", "fPt", "fEta", "fEta1", "fEta2", "fPhi", "fSign",
+    "fChi2pca", "fTauz", "fTauzErr", "fIsAmbig1", "fIsAmbig2",
+    "fChi2MatchMCHMFT1", "fChi2MatchMCHMFT2"
+  };
+
+  for (const char* branch : commonBranches) fChain->SetBranchStatus(branch, 1);
+
   if (isMC) {
+    fChain->SetBranchStatus("fMcDecision", 1);
     fChain->SetBranchStatus("fMcMask1", 1);
     fChain->SetBranchStatus("fMcMask2", 1);
     fChain->SetBranchStatus("fIsCorrectAssoc1", 1);
     fChain->SetBranchStatus("fIsCorrectAssoc2", 1);
+  }
+
+  Float_t fMass = 0, fPt = 0, fEta = 0, fEta1 = 0, fEta2 = 0, fPhi = 0;
+  Int_t fSign = 0, fIsAmbig1 = 0, fIsAmbig2 = 0;
+  Float_t fChi2pca = 0, fTauz = 0, fTauzErr = 0;
+  Float_t fChi2MatchMCHMFT1 = 0, fChi2MatchMCHMFT2 = 0;
+
+  uint32_t fMcDecision = 0;
+  UShort_t fMcMask1 = 0, fMcMask2 = 0;
+  Bool_t fIsCorrectAssoc1 = false, fIsCorrectAssoc2 = false;
+
+  fChain->SetBranchAddress("fMass", &fMass);
+  fChain->SetBranchAddress("fPt", &fPt);
+  fChain->SetBranchAddress("fEta", &fEta);
+  fChain->SetBranchAddress("fEta1", &fEta1);
+  fChain->SetBranchAddress("fEta2", &fEta2);
+  fChain->SetBranchAddress("fPhi", &fPhi);
+  fChain->SetBranchAddress("fSign", &fSign);
+  fChain->SetBranchAddress("fChi2pca", &fChi2pca);
+  fChain->SetBranchAddress("fTauz", &fTauz);
+  fChain->SetBranchAddress("fTauzErr", &fTauzErr);
+  fChain->SetBranchAddress("fIsAmbig1", &fIsAmbig1);
+  fChain->SetBranchAddress("fIsAmbig2", &fIsAmbig2);
+  fChain->SetBranchAddress("fChi2MatchMCHMFT1", &fChi2MatchMCHMFT1);
+  fChain->SetBranchAddress("fChi2MatchMCHMFT2", &fChi2MatchMCHMFT2);
+
+  if (isMC) {
+    fChain->SetBranchAddress("fMcDecision", &fMcDecision);
+    fChain->SetBranchAddress("fMcMask1", &fMcMask1);
+    fChain->SetBranchAddress("fMcMask2", &fMcMask2);
+    fChain->SetBranchAddress("fIsCorrectAssoc1", &fIsCorrectAssoc1);
+    fChain->SetBranchAddress("fIsCorrectAssoc2", &fIsCorrectAssoc2);
   }
 
   RooRealVar* mass = new RooRealVar("mass", "Mass_{#mu^{+}#mu^{-}}", 2.4, 4.0, "GeV/c^{2}");
@@ -119,85 +358,193 @@ std::array<RooDataSet*, 4> createDataset(bool ispO, bool isMC, const char *metho
   RooRealVar* chi2_1 = new RooRealVar("chi2_1", "#chi^{2}_{1, #mu^{+}#mu^{-}}", 0, 1000);
   RooRealVar* chi2_2 = new RooRealVar("chi2_2", "#chi^{2}_{2, #mu^{+}#mu^{-}}", 0, 1000);
 
-  // Normal dataset
   RooArgSet* varSet = new RooArgSet(*mass, *pt, *y, *sign, *tauz, *chi2_1, *chi2_2);
   RooDataSet* data = new RooDataSet("data", "data for dimuon pairs", *varSet);
+
   RooRealVar* massPeak = new RooRealVar("massPeak", "Mass_{#mu^{+}#mu^{-}} peak", 2.0, 4.5, "GeV/c^{2}");
   RooRealVar* massSB = new RooRealVar("massSB", "Mass_{#mu^{+}#mu^{-}} sidebands", 2.0, 4.5, "GeV/c^{2}");
 
-  // Sideband datasets contain the same variables needed for the
-  // tauz/background study, but use massSB rather than mass.
   RooArgSet* sidebandVarSet = new RooArgSet(*massSB, *pt, *y, *sign, *tauz, *chi2_1, *chi2_2);
   RooDataSet* dataPeak = new RooDataSet("dataPeak", "peak region", *sidebandVarSet);
   RooDataSet* dataSidebandLow = new RooDataSet("dataSidebandLow", "low mass sideband", *sidebandVarSet);
   RooDataSet* dataSidebandHigh = new RooDataSet("dataSidebandHigh", "high mass sideband", *sidebandVarSet);
 
-  // Investigate the matching distributions
-  // Only in MC
-  // TODO: initialise them only in MC
-  TH1D *hMatchesTrueTrue = new TH1D("hMatchesTrueTrue", "True matches mass_{#mu^{+}#mu^{-}}", 100, 2.4, 4.0);
-  TH1D *hMatchesTrueFake = new TH1D("hMatchesTrueFake", "True-fake or fake-true mass_{#mu^{+}#mu^{-}}", 100, 2.4, 4.0);
-  TH1D *hMatchesFakeFake = new TH1D("hMatchesFakeFake", "Fake-fake mass_{#mu^{+}#mu^{-}}", 100, 2.4, 4.0);
-  TH1D *hMatchesTauzTrueTrue = new TH1D("hMatchesTauzTrueTrue", "True matches #tau_{z}_{#mu^{+}#mu^{-}}", 100, -0.02, 0.02);
-  TH1D *hMatchesTauzTrueFake = new TH1D("hMatchesTauzTrueFake", "True-fake or fake-true #tau_{z}_{#mu^{+}#mu^{-}}", 100, -0.02, 0.02);
-  TH1D *hMatchesTauzFakeFake = new TH1D("hMatchesTauzFakeFake", "Fake-fake #tau_{z}_{#mu^{+}#mu^{-}}", 100, -0.02, 0.02);
-  // Do the same kind of study for the vertex association
-  TH1D *hVertexAssociationTrueTrue = new TH1D("hVertexAssociationTrueTrue", "True vertex association mass_{#mu^{+}#mu^{-}}", 100, 2.4, 4.0);
-  TH1D *hVertexAssociationTrueFake = new TH1D("hVertexAssociationTrueFake", "True-fake or fake-true vertex association mass_{#mu^{+}#mu^{-}}", 100, 2.4, 4.0);
-  TH1D *hVertexAssociationFakeFake = new TH1D("hVertexAssociationFakeFake", "Fake-fake vertex association mass_{#mu^{+}#mu^{-}}", 100, 2.4, 4.0);
-  TH1D *hVertexAssociationTauzTrueTrue = new TH1D("hVertexAssociationTauzTrueTrue", "True vertex association #tau_{z}_{#mu^{+}#mu^{-}}", 100, -0.02, 0.02);
-  TH1D *hVertexAssociationTauzTrueFake = new TH1D("hVertexAssociationTauzTrueFake", "True-fake or fake-true vertex association #tau_{z}_{#mu^{+}#mu^{-}}", 100, -0.02, 0.02);
-  TH1D *hVertexAssociationTauzFakeFake = new TH1D("hVertexAssociationTauzFakeFake", "Fake-fake vertex association #tau_{z}_{#mu^{+}#mu^{-}}", 100, -0.02, 0.02);
+  // Initialise the MC matching and vertex-association studies.
+  std::vector<MatchingPtBin> ptBins;
+  std::vector<PtBinHistograms> ptHistograms;
 
-  int n_entries = fChain->GetEntries();
-  for (int nEv = 0; nEv < n_entries; nEv++) {
-    if (nEv % 100000 == 0) cout << "processing evt " << nEv << "/" << n_entries << endl;
+  // Additional histograms requiring BOTH true matching AND true vertex association.
+  std::vector<TH1D*> jointTrueMass;
+  std::vector<TH1D*> jointTrueTauz;
+
+  if (isMC) {
+    ptBins = getMatchingPtBins();
+
+    if (ptBins.empty()) {
+      std::cerr << "[ERROR] No pT bins configured." << std::endl;
+      return {data, dataPeak, dataSidebandLow, dataSidebandHigh};
+    }
+
+    for (size_t i = 0; i < ptBins.size(); ++i) {
+      if (ptBins[i].ptMin >= ptBins[i].ptMax) {
+        std::cerr << "[ERROR] Invalid pT bin " << i << std::endl;
+        return {data, dataPeak, dataSidebandLow, dataSidebandHigh};
+      }
+
+      if (i > 0 && ptBins[i].ptMin < ptBins[i - 1].ptMax) {
+        std::cerr << "[ERROR] Overlapping pT bins: " << i - 1 << " and " << i << std::endl;
+        return {data, dataPeak, dataSidebandLow, dataSidebandHigh};
+      }
+    }
+
+    createPtBinHistograms(ptBins, ptHistograms);
+
+    jointTrueMass.resize(ptBins.size(), nullptr);
+    jointTrueTauz.resize(ptBins.size(), nullptr);
+
+    for (size_t i = 0; i < ptBins.size(); ++i) {
+      const auto& bin = ptBins[i];
+
+      TString label = Form("pt_%g_%g", bin.ptMin, bin.ptMax);
+      label.ReplaceAll(".", "p");
+
+      jointTrueMass[i] = new TH1D(
+        Form("hJointTrueMass_%s", label.Data()),
+        "",
+        100, 2.4, 4.0
+      );
+
+      jointTrueTauz[i] = new TH1D(
+        Form("hJointTrueTauz_%s", label.Data()),
+        "",
+        100, -0.02, 0.02
+      );
+    }
+  }
+
+  Long64_t nEntries = fChain->GetEntries();
+
+  Long64_t nInvalidVertexAssociation = 0;
+  Long64_t nOutsidePtBins = 0;
+  Long64_t nPassedPtAndMatchCuts = 0;
+  Long64_t nJointTrueMatchingAndAssociation = 0;
+
+  for (Long64_t nEv = 0; nEv < nEntries; ++nEv) {
+    if (nEv % 100000 == 0) {
+      cout << "Processing event " << nEv << "/" << nEntries << endl;
+    }
+
     fChain->GetEntry(nEv);
 
-    float rap = TMath::Log((TMath::Sqrt(fMass * fMass + fPt * fPt * TMath::CosH(fEta) * TMath::CosH(fEta)) + fPt * TMath::SinH(fEta)) / (TMath::Sqrt(fMass * fMass + fPt * fPt)));
+    double mt = TMath::Sqrt(
+      fMass * fMass + fPt * fPt * TMath::CosH(fEta) * TMath::CosH(fEta)
+    );
 
+    double rap = TMath::Log(
+      (mt + fPt * TMath::SinH(fEta)) /
+      TMath::Sqrt(fMass * fMass + fPt * fPt)
+    );
+
+    // Common event selection.
     if (fMass < 2.0 || fMass > 4.5) continue;
     if (fTauz < -0.07 || fTauz > 0.07) continue;
     if (fEta1 < -3.6 || fEta1 > -2.5) continue;
     if (fEta2 < -3.6 || fEta2 > -2.5) continue;
-    if (fChi2MatchMCHMFT1 > 500 || fChi2MatchMCHMFT2 > 500) continue;
     if (fIsAmbig1 || fIsAmbig2) continue;
 
-    // To do MC fit withs Jpsi and simulated background, better to remove the artificially big psi(2S) contribution
-    // if (fMcDecision == 3 || fMcDecision == 4) continue;
-
-    // For MC we select only the MC truth signal
-    // in pO: 5 = J/psi + psi(2S)
-    // in OO: 3 = , 4 = 
-    // We also plot the MFT-MCH matching distributions
-    // McMask == 0 --> true global match
+    // MC matching and vertex-association studies.
+    // These pT-dependent matching cuts affect ONLY the QA histograms.
     if (isMC) {
-      if (fMcMask1 == 0 && fMcMask2 == 0) {
-        hMatchesTrueTrue->Fill(fMass);
-        hMatchesTauzTrueTrue->Fill(fTauz);
+      // Preserve the original MC dataset selection.
+      // McDecision overview:
+      // np pO --> 0 = bkg | 1 = J/psi | 2 = psi(2S)
+      // prompt pO --> 0 gives bkg + psi(2S)
+      // np OO --> 0 = bkg | 3 = J/psi | 4 = psi(2S)
+      // prompt OO --> 0 gives bkg + psi(2S)
+      if (fMcDecision == 0 || fMcDecision == 2 || fMcDecision == 4) continue; // works for np pO
+
+      int ptBinIndex = -1;
+
+      for (size_t i = 0; i < ptBins.size(); ++i) {
+        bool isLastBin = (i == ptBins.size() - 1);
+
+        bool inPtBin = fPt >= ptBins[i].ptMin &&
+                      (fPt < ptBins[i].ptMax ||
+                       (isLastBin && fPt <= ptBins[i].ptMax));
+
+        if (inPtBin) {
+          ptBinIndex = static_cast<int>(i);
+          break;
+        }
       }
-      if (fIsCorrectAssoc1 == 1 && fIsCorrectAssoc2 == 1) {
-        hVertexAssociationTrueTrue->Fill(fMass);
-        hVertexAssociationTauzTrueTrue->Fill(fTauz);
+
+      if (ptBinIndex < 0) {
+        ++nOutsidePtBins;
+      } else {
+        const auto& bin = ptBins[ptBinIndex];
+
+        bool passesMatchingCuts =
+          fChi2MatchMCHMFT1 <= bin.maxChi2Match1 &&
+          fChi2MatchMCHMFT2 <= bin.maxChi2Match2;
+
+        if (passesMatchingCuts) {
+          ++nPassedPtAndMatchCuts;
+
+          // MFT-MCH matching:
+          // fMcMask == 0 means true; nonzero means fake.
+          bool firstMatchTrue = (fMcMask1 == 0);
+          bool secondMatchTrue = (fMcMask2 == 0);
+
+          int matchingCategory = getAssociationCategory(
+            firstMatchTrue,
+            secondMatchTrue
+          );
+
+          fillAssociationHistograms(
+            ptHistograms[ptBinIndex].matching,
+            matchingCategory,
+            fMass,
+            fTauz
+          );
+
+          // Vertex association:
+          // fIsCorrectAssoc == 1 means correct; 0 means incorrect.
+          bool firstAssociationTrue = (fIsCorrectAssoc1 == 1);
+          bool secondAssociationTrue = (fIsCorrectAssoc2 == 1);
+
+          int vertexCategory = getVertexCategory(
+            fIsCorrectAssoc1,
+            fIsCorrectAssoc2
+          );
+
+          if (vertexCategory >= 0) {
+            fillAssociationHistograms(
+              ptHistograms[ptBinIndex].vertex,
+              vertexCategory,
+              fMass,
+              fTauz
+            );
+
+            // Additional selection:
+            // BOTH muons have true MFT-MCH matching AND correct vertex association.
+            bool bothMatchesTrue = firstMatchTrue && secondMatchTrue;
+            bool bothAssociationsTrue = firstAssociationTrue && secondAssociationTrue;
+
+            if (bothMatchesTrue && bothAssociationsTrue) {
+              jointTrueMass[ptBinIndex]->Fill(fMass);
+              jointTrueTauz[ptBinIndex]->Fill(fTauz);
+              ++nJointTrueMatchingAndAssociation;
+            }
+          } else {
+            ++nInvalidVertexAssociation;
+          }
+        }
       }
-      if ((fMcMask1 == 0 && fMcMask2 != 0) || (fMcMask1 != 0 && fMcMask2 == 0)) { 
-        hMatchesTrueFake->Fill(fMass);
-        hMatchesTauzTrueFake->Fill(fTauz);
-      }
-      if ((fIsCorrectAssoc1 == 1 && fIsCorrectAssoc2 != 0) || (fIsCorrectAssoc1 != 0 && fIsCorrectAssoc2 == 1)) { 
-        hVertexAssociationTrueFake->Fill(fMass);
-        hVertexAssociationTauzTrueFake->Fill(fTauz);
-      }
-      if (fMcMask1 != 0 && fMcMask2 != 0) { 
-        hMatchesFakeFake->Fill(fMass);
-        hMatchesTauzFakeFake->Fill(fTauz);
-      }
-      if (fIsCorrectAssoc1 == 0 && fIsCorrectAssoc2 == 0) { 
-        hVertexAssociationFakeFake->Fill(fMass);
-        hVertexAssociationTauzFakeFake->Fill(fTauz);
-      }
-      if (fMcDecision == 0) continue; // necessary to put 4 (for pO) or 3/4 (for OO) here?
     }
+
+    // Preserve the original matching chi2 selection for the RooFit dataset.
+    // This applies to both data and MC.
+    if (fChi2MatchMCHMFT1 > 500 || fChi2MatchMCHMFT2 > 500) continue;
 
     pt->setVal(fPt);
     y->setVal(rap);
@@ -206,119 +553,134 @@ std::array<RooDataSet*, 4> createDataset(bool ispO, bool isMC, const char *metho
     chi2_1->setVal(fChi2MatchMCHMFT1);
     chi2_2->setVal(fChi2MatchMCHMFT2);
 
-    // TODO: remove the sidebands magic numbers...
-    if (fMass >= 2.4 && fMass <= 4.0) { mass->setVal(fMass); data->add(*varSet); }
-    if (fMass >= 2.9 && fMass <= 3.2) { massPeak->setVal(fMass); dataPeak->add(*sidebandVarSet); }
-    else if (fMass >= 2.4 && fMass < 2.8) { massSB->setVal(fMass); dataSidebandLow->add(*sidebandVarSet); }
-    else if (fMass > 3.4 && fMass <= 4.0) { massSB->setVal(fMass); dataSidebandHigh->add(*sidebandVarSet); }
+    if (fMass >= 2.4 && fMass <= 4.0) {
+      mass->setVal(fMass);
+      data->add(*varSet);
+    }
+
+    if (fMass >= 2.9 && fMass <= 3.2) {
+      massPeak->setVal(fMass);
+      dataPeak->add(*sidebandVarSet);
+    } else if (fMass >= 2.4 && fMass < 2.8) {
+      massSB->setVal(fMass);
+      dataSidebandLow->add(*sidebandVarSet);
+    } else if (fMass > 3.4 && fMass <= 4.0) {
+      massSB->setVal(fMass);
+      dataSidebandHigh->add(*sidebandVarSet);
+    }
   }
 
   if (doSideBands) {
     cout << endl;
     cout << "Sideband datasets created:" << endl;
-    cout << "  Peak :  " << dataPeak->numEntries() << " events (2.9 < m < 3.2 GeV/c^2)" << endl;
-    cout << "  Low :  " << dataSidebandLow->numEntries() << " events (2.4 < m < 2.8 GeV/c^2)" << endl;
-    cout << "  High:  " << dataSidebandHigh->numEntries() << " events (3.4 < m < 4.0 GeV/c^2)" << endl;
+    cout << "  Peak : " << dataPeak->numEntries() << " events (2.9 < m < 3.2 GeV/c^2)" << endl;
+    cout << "  Low  : " << dataSidebandLow->numEntries() << " events (2.4 < m < 2.8 GeV/c^2)" << endl;
+    cout << "  High : " << dataSidebandHigh->numEntries() << " events (3.4 < m < 4.0 GeV/c^2)" << endl;
   }
+
   cout << "Main dataset:" << endl;
-  cout << "  Full mass region: " << data->numEntries()  << " events (2.4 < m < 4.0 GeV/c^2)" << endl;
+  cout << "  Full mass region: " << data->numEntries() << " events (2.4 < m < 4.0 GeV/c^2)" << endl;
 
   if (isMC) {
-    TCanvas *cMatches = new TCanvas("cMatches", "MFT-MCH matches mass");
-    cMatches->cd();
-    gPad->SetLogy();
-    hMatchesTrueTrue->SetTitle("");
-    hMatchesTrueTrue->SetStats(0);
-    hMatchesTrueTrue->GetYaxis()->SetRangeUser(1e0, 1e6);
-    hMatchesTrueTrue->GetYaxis()->SetTitle("entries");
-    hMatchesTrueTrue->GetXaxis()->SetTitle("mass [GeV/c^{2}]");
-    hMatchesTrueTrue->SetLineColor(kRed);
-    hMatchesTrueFake->SetLineColor(kGreen+1);
-    hMatchesFakeFake->SetLineColor(kBlue);
-    hMatchesTrueTrue->Draw("hist");
-    hMatchesTrueFake->Draw("same hist");
-    hMatchesFakeFake->Draw("same hist");
-    TLegend *legend = new TLegend(0.60, 0.72, 0.88, 0.88);
-    legend->SetBorderSize(0);
-    legend->SetFillStyle(0);
-    legend->SetTextSize(0.035);
-    legend->AddEntry(hMatchesTrueTrue, "true  - true", "l");
-    legend->AddEntry(hMatchesTrueFake, "true - fake", "l");
-    legend->AddEntry(hMatchesFakeFake, "fake - fake", "l");
-    legend->Draw();
-    cMatches->SaveAs("output/mass_distribution_MFT_MCH_matches.pdf");
+    cout << endl;
+    cout << "[MC matching / vertex-association QA]" << endl;
+    cout << "  Events outside configured pT bins: " << nOutsidePtBins << endl;
+    cout << "  Events passing pT and matching chi2 cuts: " << nPassedPtAndMatchCuts << endl;
+    cout << "  Events with invalid vertex-association values: " << nInvalidVertexAssociation << endl;
+    cout << "  Events with BOTH true matching and true vertex association: "
+         << nJointTrueMatchingAndAssociation << endl;
 
-    TCanvas *cMatchesTauz = new TCanvas("cMatchesTauz", "MFT-MCH matches tauz");
-    cMatchesTauz->cd();
-    gPad->SetLogy();
-    hMatchesTauzTrueTrue->SetTitle("");
-    hMatchesTauzTrueTrue->SetStats(0);
-    hMatchesTauzTrueTrue->GetYaxis()->SetRangeUser(1e0, 1e6);
-    hMatchesTauzTrueTrue->GetYaxis()->SetTitle("entries");
-    hMatchesTauzTrueTrue->GetXaxis()->SetTitle("tauz [ns]");
-    hMatchesTauzTrueTrue->SetLineColor(kRed);
-    hMatchesTauzTrueFake->SetLineColor(kGreen+1);
-    hMatchesTauzFakeFake->SetLineColor(kBlue);
-    hMatchesTauzTrueTrue->Draw("hist");
-    hMatchesTauzTrueFake->Draw("same hist");
-    hMatchesTauzFakeFake->Draw("same hist");
-    legend = new TLegend(0.60, 0.72, 0.88, 0.88);
-    legend->SetBorderSize(0);
-    legend->SetFillStyle(0);
-    legend->SetTextSize(0.035);
-    legend->AddEntry(hMatchesTrueTrue, "true  - true", "l");
-    legend->AddEntry(hMatchesTrueFake, "true - fake", "l");
-    legend->AddEntry(hMatchesFakeFake, "fake - fake", "l");
-    legend->Draw();
-    cMatchesTauz->SaveAs("output/tauz_distribution_MFT_MCH_matches.pdf");
+    // Save the original three-category matching and vertex-association plots.
+    savePtBinHistograms(ptBins, ptHistograms, ispO);
 
-    TCanvas *cVertexAssociation = new TCanvas("cVertexAssoc", "MFT-MCH vertex association mass");
-    cVertexAssociation->cd();
-    gPad->SetLogy();
-    hVertexAssociationTrueTrue->SetTitle("");
-    hVertexAssociationTrueTrue->SetStats(0);
-    hVertexAssociationTrueTrue->GetYaxis()->SetRangeUser(1e0, 1e6);
-    hVertexAssociationTrueTrue->GetYaxis()->SetTitle("entries");
-    hVertexAssociationTrueTrue->GetXaxis()->SetTitle("mass [GeV/c^{2}]");
-    hVertexAssociationTrueTrue->SetLineColor(kRed);
-    hVertexAssociationTrueFake->SetLineColor(kGreen+1);
-    hVertexAssociationFakeFake->SetLineColor(kBlue);
-    hVertexAssociationTrueTrue->Draw("hist");
-    hVertexAssociationTrueFake->Draw("same hist");
-    hVertexAssociationFakeFake->Draw("same hist");
-    legend = new TLegend(0.60, 0.72, 0.88, 0.88);
-    legend->SetBorderSize(0);
-    legend->SetFillStyle(0);
-    legend->SetTextSize(0.035);
-    legend->AddEntry(hVertexAssociationTrueTrue, "true  - true", "l");
-    legend->AddEntry(hVertexAssociationTrueFake, "true - fake", "l");
-    legend->AddEntry(hVertexAssociationFakeFake, "fake - fake", "l");
-    legend->Draw();
-    cVertexAssociation->SaveAs("output/mass_distribution_MFT_MCH_vertexAssoc.pdf");
+    // Save the additional joint true-matching + true-association plots.
+    TString system = ispO ? "pO" : "OO";
+    TString outputDir = Form("output/MC_matching_%s", system.Data());
+    gSystem->mkdir(outputDir, true);
 
-    TCanvas *cVertexAssociationTauz = new TCanvas("cVertexAssocTauz", "MFT-MCH vertex association tauz");
-    cVertexAssociationTauz->cd();
-    gPad->SetLogy();
-    hVertexAssociationTauzTrueTrue->SetTitle("");
-    hVertexAssociationTauzTrueTrue->SetStats(0);
-    hVertexAssociationTauzTrueTrue->GetYaxis()->SetRangeUser(1e0, 1e6);
-    hVertexAssociationTauzTrueTrue->GetYaxis()->SetTitle("entries");
-    hVertexAssociationTauzTrueTrue->GetXaxis()->SetTitle("tauz [ns]");
-    hVertexAssociationTauzTrueTrue->SetLineColor(kRed);
-    hVertexAssociationTauzTrueFake->SetLineColor(kGreen+1);
-    hVertexAssociationTauzFakeFake->SetLineColor(kBlue);
-    hVertexAssociationTauzTrueTrue->Draw("hist");
-    hVertexAssociationTauzTrueFake->Draw("same hist");
-    hVertexAssociationTauzFakeFake->Draw("same hist");
-    legend = new TLegend(0.60, 0.72, 0.88, 0.88);
-    legend->SetBorderSize(0);
-    legend->SetFillStyle(0);
-    legend->SetTextSize(0.035);
-    legend->AddEntry(hVertexAssociationTrueTrue, "true  - true", "l");
-    legend->AddEntry(hVertexAssociationTrueFake, "true - fake", "l");
-    legend->AddEntry(hVertexAssociationFakeFake, "fake - fake", "l");
-    legend->Draw();
-    cVertexAssociationTauz->SaveAs("output/tauz_distribution_MFT_MCH_vertexAssoc.pdf");
+    for (size_t i = 0; i < ptBins.size(); ++i) {
+      const auto& bin = ptBins[i];
+
+      TString label = Form("pt_%g_%g", bin.ptMin, bin.ptMax);
+      label.ReplaceAll(".", "p");
+
+      TString suffix = Form("%s_%s", system.Data(), label.Data());
+
+      TString cutDescription = Form(
+        "%.1f < p_{T} < %.1f GeV/c,  #chi^{2}_{match,1} < %.1f,  #chi^{2}_{match,2} < %.1f",
+        bin.ptMin, bin.ptMax, bin.maxChi2Match1, bin.maxChi2Match2
+      );
+
+      // Draw a single histogram with an automatically determined y-axis range.
+      auto drawJointTruePlot = [&](TH1D* hist, const TString& title,
+                                   const TString& xTitle, const TString& outputFile) {
+        TString canvasName = Form("c_joint_%s", outputFile.Data());
+        canvasName.ReplaceAll("/", "_");
+        canvasName.ReplaceAll(".", "_");
+
+        TCanvas* canvas = new TCanvas(canvasName, title, 850, 650);
+        canvas->cd();
+
+        gPad->SetLogy();
+        gPad->SetTopMargin(0.16);
+        gPad->SetRightMargin(0.05);
+        gPad->SetLeftMargin(0.12);
+        gPad->SetBottomMargin(0.12);
+
+        double maxEntries = hist->GetMaximum();
+        double yMin = 0.5;
+        double yMax = (maxEntries > 0.0) ? maxEntries * 5.0 : 5.0;
+        yMax = std::max(yMax, 2.0);
+
+        hist->SetTitle("");
+        hist->SetStats(0);
+        hist->SetLineColor(kBlack);
+        hist->SetLineWidth(2);
+        hist->GetXaxis()->SetTitle(xTitle);
+        hist->GetYaxis()->SetTitle("entries");
+        hist->GetXaxis()->SetTitleSize(0.045);
+        hist->GetYaxis()->SetTitleSize(0.045);
+        hist->GetXaxis()->SetLabelSize(0.04);
+        hist->GetYaxis()->SetLabelSize(0.04);
+        hist->SetMinimum(yMin);
+        hist->SetMaximum(yMax);
+        hist->Draw("hist");
+
+        TLatex annotation;
+        annotation.SetNDC();
+        annotation.SetTextFont(42);
+        annotation.SetTextSize(0.032);
+        annotation.DrawLatex(0.13, 0.94, cutDescription);
+
+        TLatex selectionLabel;
+        selectionLabel.SetNDC();
+        selectionLabel.SetTextFont(42);
+        selectionLabel.SetTextSize(0.035);
+        selectionLabel.DrawLatex(
+          0.55, 0.84,
+          "Both muons: true matching + true association"
+        );
+
+        canvas->SaveAs(outputFile);
+        delete canvas;
+      };
+
+      drawJointTruePlot(
+        jointTrueMass[i],
+        Form("True matching and association, %s", suffix.Data()),
+        "mass [GeV/c^{2}]",
+        Form("%s/mass_trueMatching_trueAssociation_%s.pdf",
+             outputDir.Data(), suffix.Data())
+      );
+
+      drawJointTruePlot(
+        jointTrueTauz[i],
+        Form("True matching and association, %s", suffix.Data()),
+        "#tau_{z} [cm]",
+        Form("%s/tauz_trueMatching_trueAssociation_%s.pdf",
+             outputDir.Data(), suffix.Data())
+      );
+    }
   }
 
   return {data, dataPeak, dataSidebandLow, dataSidebandHigh};

@@ -37,6 +37,8 @@
 void buildPDF_mass(RooWorkspace* ws, map<string, string> parIni, bool isMC);
 void buildPDF_tauzRes(RooWorkspace* ws, map<string, string> parIni);
 void buildPDF_tauzSig(RooWorkspace* ws, map<string, string> parIni);
+void buildPDF_tauzSigOneGaussian(RooWorkspace* ws, map<string, string> parIni);
+
 void buildPDF_tauzBkg(RooWorkspace* ws, map<string, string> parIni);
 void buildPDF_tauzTrue(RooWorkspace* ws, map<string, string> parIni);
 void buildPDF_2D(RooWorkspace* ws, bool isMC);
@@ -57,7 +59,7 @@ void BuildPDF(RooWorkspace* ws, map<string, string>& parIni, bool isMC, bool fit
     std::string processedInput = removeSurroundingBrackets(it->second);
     std::vector<std::string> substrings = splitString(processedInput, delimiter);
     if (substrings.size() == 3) {
-      cout <<"[INFO] Let's treat variable "<<it->first<<" with values "<<substrings[0]<<", "<<substrings[1]<<", "<<substrings[2]<<endl;
+      // cout <<"[INFO] Let's treat variable "<<it->first<<" with values "<<substrings[0]<<", "<<substrings[1]<<", "<<substrings[2]<<endl;
       var = new RooRealVar(it->first.c_str(),it->first.c_str(), std::stof(substrings[0]), std::stof(substrings[1]), std::stof(substrings[2]));
     }
     else if (substrings.size() == 1)
@@ -71,6 +73,7 @@ void BuildPDF(RooWorkspace* ws, map<string, string>& parIni, bool isMC, bool fit
   if (fitTauz) {
     buildPDF_tauzRes(ws, parIni);
     buildPDF_tauzSig(ws, parIni);
+    buildPDF_tauzSigOneGaussian(ws, parIni);
     if (!isMC) buildPDF_tauzBkg(ws, parIni);
     //else buildPDF_tauzTrue(ws, parIni);
   }
@@ -259,7 +262,15 @@ void buildPDF_tauzSig(RooWorkspace* ws, map<string, string> parIni) {
     // prompt
     ws->factory("SUM::tauzPrSigPDF(tauzResPDF)");
     // sum
-    ws->factory("SUM::tauzSigPDF(fb_tauzSig*tauzNprSigPDF, tauzPrSigPDF)");
+    ws->factory("SUM::tauzSigPDF(b_jpsi_tauzMass*tauzNprSigPDF, tauzPrSigPDF)"); // changed fb
+  }
+}
+
+void buildPDF_tauzSigOneGaussian(RooWorkspace* ws, map<string, string> parIni) {
+  if (parIni["modelNpr_tauzSig"] == "SingleSidedDecay") {
+    ws->factory("SUM::tauzNprSigPDFoneGaussian(tauzNprGaus0)");
+    // sum: np (gauss0 only) + prompt
+    ws->factory("SUM::tauzSigPDFoneGaussian(b_jpsi_tauzMass*tauzNprSigPDFoneGaussian, tauzPrSigPDF)"); // changed fb
   }
 }
 
@@ -275,7 +286,7 @@ void buildPDF_2D(RooWorkspace* ws, bool isMC) {
   if (!isMC) {
     ws->factory("PROD::tauzMassPrBkgPDF(tauzPrBkgPDF, bkgPDF_mass)");
     ws->factory("PROD::tauzMassNprBkgPDF(tauzNprBkgPDF, bkgPDF_mass)");
-    ws->factory("SUM::tauzMassTotBkgPDF(b_bkg_tauzMass*tauzMassNprBkgPDF, tauzMassPrBkgPDF)");
+    ws->factory("SUM::tauzMassTotBkgPDF(fb_tauzBkg*tauzMassNprBkgPDF, tauzMassPrBkgPDF)"); // b_bkg_tauzMass
     
     ws->factory("SUM::totPDF_2D(fJpsi_tauzMass*tauzMassTotJpsiPDF, fPsi2s_tauzMass*tauzMassTotPsi2sPDF, fBkg_tauzMass*tauzMassTotBkgPDF)");
   }
@@ -285,7 +296,7 @@ void buildPDF_2D(RooWorkspace* ws, bool isMC) {
 }
 
 void setDefaultParameters(map<string, string>& parIni, double nEntriesDS) {
-  // Only define the parameters if they will be used in one of the fit models
+  // TODO: nly define the parameters if they will be used in one of the fit models
   std::map<std::string, std::string> modelMap;
   modelMap["modelBkg_mass"] = "ChevPol2";
   modelMap["modelSig_mass"] = "extCB";
@@ -350,7 +361,7 @@ void setDefaultParameters(map<string, string>& parIni, double nEntriesDS) {
   }
 
   varMap["fb_tauzSig"] = {0.1, 0.1, 0.6};
-  varMap["lambdaDssNpr_tauzSig"] = {0.0014, 0.0010, 0.0020};
+  varMap["lambdaDssNpr_tauzSig"] = {0.0014, 0.0001, 0.0050};
   
   varMap["fDfssNpr_tauzBkg"] = {0.8, 0.2, 0.9};
   varMap["fDNpr_tauzBkg"] = {0.9, 0.2, 0.95};
@@ -515,12 +526,14 @@ if (biasLambdaPar) { biasedPars.push_back("lambdaDssNpr_tauzSig"); }
 
     std::map<std::string, double> fixValues;
 
+    // Read fixed parameters
     for (const auto& par : fixedPars) {
         fixValues[par] = 0.0;
         if (resTree->GetBranch(par.c_str())) { resTree->SetBranchAddress(par.c_str(), &fixValues[par]); }
         else { cout << "[ERROR] Parameter " << par << " not found in " << resFileName << endl; }
     }
 
+    // Read biased parameters
     for (const auto& par : biasedPars) {
         fixValues[par] = 0.0;
         if (resTree->GetBranch(par.c_str())) { resTree->SetBranchAddress(par.c_str(), &fixValues[par]); }
@@ -529,37 +542,38 @@ if (biasLambdaPar) { biasedPars.push_back("lambdaDssNpr_tauzSig"); }
 
     resTree->GetEntry(0);
 
-    for (const auto& [name, val] : fixValues) {
-      RooRealVar* var = ws->var(name.c_str());
-      if (!var) { cout << "[ERROR] Variable " << name << " not found in workspace" << endl; continue; }
-      if (!fromNpTauzResPDF) {
-        if (name != "lambdaDssNpr_tauzSig") {
-          cout << "[INFO] Fixing " << name << " = " << val << endl;
-          var->setVal(val);
-          var->setConstant(kTRUE);
-        }
-        // We don't fix the value of λsig, but read and bias it
-        else {
-          cout << "[INFO] Reading " << name << " = " << val << endl;
-          var->setVal(val);
-          if (bias == 0.) { var->setConstant(kTRUE); }
-          else {
-            var->setMin(val - bias * std::abs(val));
-            var->setMax(val + bias * std::abs(val));
-          }
-        }
-      }
-      else {
-        cout << "[INFO] Reading " << name << " = " << val << endl;
+    // FIXED PARAMETERS: always constant, regardless of bias
+    for (const auto& par : fixedPars) {
+        RooRealVar* var = ws->var(par.c_str());
+        if (!var) { cout << "[ERROR] Variable " << par << " not found in workspace" << endl; continue; }
+
+        double val = fixValues[par];
+        cout << "[INFO] Fixing " << par << " = " << val << endl;
+
         var->setVal(val);
-        if (bias == 0.) { var->setConstant(kTRUE); }
-        else {
-          var->setMin(val - bias * std::abs(val));
-          var->setMax(val + bias * std::abs(val));
-        }
-      }
+        var->setConstant(kTRUE);
     }
 
+    // BIASED PARAMETERS: allowed to vary within the bias range
+    for (const auto& par : biasedPars) {
+        RooRealVar* var = ws->var(par.c_str());
+        if (!var) { cout << "[ERROR] Variable " << par << " not found in workspace" << endl; continue; }
+
+        double val = fixValues[par];
+        double delta = bias * std::abs(val);
+
+        cout << "[INFO] Biasing " << par << " = " << val << endl;
+
+        var->setVal(val);
+
+        if (bias == 0.) { var->setConstant(kTRUE); }
+        else {
+          var->setMin(val - delta);
+          var->setMax(val + delta);
+          var->setConstant(kFALSE);
+        }
+        cout << "       value = " << var->getVal() << ", range = [" << var->getMin() << ", " << var->getMax() << "], constant = " << var->isConstant() << endl;
+    }
     resFile->Close();
   }
 
@@ -596,17 +610,18 @@ if (biasLambdaPar) { biasedPars.push_back("lambdaDssNpr_tauzSig"); }
     }
     // TODO: this can be included above?
     if (biasLambdaPar) {
+      double biasLambda = 0.3;
       fitResult->Print();
       std::string par = "lambdaDssNpr_tauzSig";
       RooRealVar* var = (RooRealVar*) fitResult->floatParsFinal().find(par.c_str());
       cout << "[INFO] let's bias " << par << endl;
       ws->var(par.c_str())->setVal(var->getVal());
-        ws->var(par.c_str())->setMin(var->getVal() - bias * std::abs(var->getVal()));
-        ws->var(par.c_str())->setMax(var->getVal() + bias * std::abs(var->getVal()));
+        ws->var(par.c_str())->setMin(var->getVal() - biasLambda * std::abs(var->getVal()));
+        ws->var(par.c_str())->setMax(var->getVal() + biasLambda * std::abs(var->getVal()));
         if (bias == 0) { ws->var(par.c_str())->setConstant(kTRUE); }
           cout << "       value = " << var->getVal()
-              << ", range = [" << var->getVal() - bias * std::abs(var->getVal())
-              << ", " << var->getVal() + bias * std::abs(var->getVal()) << "]"
+              << ", range = [" << var->getVal() - biasLambda * std::abs(var->getVal())
+              << ", " << var->getVal() + biasLambda * std::abs(var->getVal()) << "]"
               << endl;
       // After 2nd step of resolution fit, the lambda parameter will be initialised for the 2D fits later
       // TODO: check if the 2D fits correctly take the parameters from the 2nd step...

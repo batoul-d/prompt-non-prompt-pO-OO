@@ -72,10 +72,23 @@ map<string, double> SignalExtraction1Fit(map<string, string>& parIni, RooWorkspa
   // pO zoom: 0.005
   // OO zoom: 0.002
   // nominal fitting range: 0.02 (both cases)
-  double tauzMin = -0.02;
-  double tauzMax = 0.02;
-  double tauzMinFitting = -0.02;
-  double tauzMaxFitting = 0.02;
+  double tauzMin;
+  double tauzMax;
+  double tauzMinFitting;
+  double tauzMaxFitting;
+
+  if (ispO) {
+    tauzMin = -0.005;
+    tauzMax = 0.005;
+    tauzMinFitting = -0.02;
+    tauzMaxFitting = 0.02;
+  }
+  else {
+    tauzMin = -0.02;
+    tauzMax = 0.02;
+    tauzMinFitting = -0.02;
+    tauzMaxFitting = 0.02;
+  }
 
   int nParTauzRes = -1;
   RooDataHist* binnedData = nullptr;
@@ -101,7 +114,9 @@ map<string, double> SignalExtraction1Fit(map<string, string>& parIni, RooWorkspa
     }
     else {
       std::cout << "before mass fit sigma = " << ws->var("sigma_mass")->getVal() << " +/- " << ws->var("sigma_mass")->getError() << std::endl;
-      RooFitResult* fitResult_mass = ws->pdf("totPDF_mass")->fitTo(*ws->data("data"), Extended(true), Range(massMin, massMax), SumW2Error(true), RooFit::Save());
+      ws->var("mass")->setRange(massMin, massMax);
+      // RooFitResult* fitResult_mass = ws->pdf("totPDF_mass")->fitTo(*ws->data("data"), Extended(true), Range(massMin, massMax), SumW2Error(true), RooFit::Save());
+      RooFitResult* fitResult_mass = ws->pdf("totPDF_mass")->fitTo(*ws->data("data"), Extended(true), SumW2Error(true), RooFit::Save());
       std::cout << "after mass fit sigma = " << ws->var("sigma_mass")->getVal() << " +/- " << ws->var("sigma_mass")->getError() << std::endl;
       if (!isMC) {
         if (doSplot || doSplot_binned) {
@@ -446,10 +461,12 @@ map<string, double> SignalExtraction1Fit(map<string, string>& parIni, RooWorkspa
       ws->var("tauz")->setRange("neg", tauzMinFitting, xMaxRes);
       RooDataSet* sPlotDsNeg = (RooDataSet*) ws->data(sigDataSet)->reduce(Form("tauz < %f", xMaxRes));
       ws->import(*sPlotDsNeg, RooFit::Rename("sPlotDsSigNeg"));
+      // ws->var("tauz")->setRange(tauzMinFitting, xMaxRes);
       RooFitResult* fitResult_tauzRes = ws->pdf("tauzResPDF")->fitTo(*ws->data("sPlotDsSigNeg"), Extended(kFALSE), SumW2Error(true), RooFit::Save(), Range("neg"));
+      // RooFitResult* fitResult_tauzRes = ws->pdf("tauzResPDF")->fitTo(*ws->data("sPlotDsSigNeg"), Extended(kFALSE), SumW2Error(true), RooFit::Save());
       nParTauzRes = ws->pdf("tauzResPDF")->getParameters(*ws->data(sigDataSet))->selectByAttrib("Constant",kFALSE)->getSize();
-      fixParPDF(ws, fitResult_tauzRes, parIni, ispO, rangeLabel, caseName, 0, 1, 1, 0, 0);
       // Save params, as is done for the 2D fit with function
+      fixParPDF(ws, fitResult_tauzRes, parIni, ispO, rangeLabel, caseName, 0, 1, 1, 0, 0);
       cout << "[INFO] done with fixing the params for tauz resolution 1st step" << endl;
     }
     
@@ -471,42 +488,27 @@ map<string, double> SignalExtraction1Fit(map<string, string>& parIni, RooWorkspa
       }
       else if (doSplot) { cout << "[INFO] Performing unbinned non-prompt tauz fit" << endl; }
 
-      // Debug
-      cout << "\n[DEBUG] Dataset passed to fitTo():"
-      << "\n  Name:       " << dataToFit->GetName()
-      << "\n  Class:      " << dataToFit->ClassName()
-      << "\n  Entries:    " << dataToFit->numEntries()
-      << "\n  Sum weights:" << dataToFit->sumEntries()
-      << "\n  Weighted:   " << dataToFit->isWeighted()
-      << endl;
-
       // Perform fit
       // Prevent Roofit from taking giant initial step in minimisation procedure
-      ws->var("fb_tauzSig")->setError(0.01);
-      // TODO: ADD BACK SumW2Error(kTRUE) !!! or AsymptoticError(kTRUE)
-      // TODO: REMOVE BINNING
-      cout << "Default tauz range: "
-      << ws->var("tauz")->getMin() << " to "
-      << ws->var("tauz")->getMax() << endl;
+      // ws->var("fb_tauzSig")->setError(0.01);
+      cout << "Default tauz range: " << ws->var("tauz")->getMin() << " to " << ws->var("tauz")->getMax() << endl;
       ws->var("tauz")->setRange(tauzMinFitting, tauzMaxFitting);
-      // RooFitResult* fitResult_tauz = ws->pdf("tauzSigPDF")->fitTo(*dataToFit, Extended(kFALSE), AsymptoticError(kTRUE), RooFit::Save(), Range(tauzMinFitting, tauzMaxFitting));
-      RooFitResult* fitResult_tauz = ws->pdf("tauzSigPDF")->fitTo(*dataToFit, Extended(kFALSE), AsymptoticError(kTRUE), RooFit::Save());
+      // RooFitResult* fitResult_tauz = ws->pdf("tauzSigPDFoneGaussian")->fitTo(*dataToFit, Extended(kFALSE), SumW2Error(kTRUE), RooFit::Save());
+      RooFitResult* fitResult_tauz = ws->pdf("tauzSigPDF")->fitTo(*dataToFit, Extended(kFALSE), SumW2Error(kTRUE), RooFit::Save());
 
       // Create the NLL to see what is going on with the minimisation procedure
-      // RooAbsReal* nll = ws->pdf("tauzSigPDF")->createNLL(*dataToFit);
-      // RooAbsReal* nll = ws->pdf("tauzSigPDF")->createNLL(*dataToFit, Extended(kFALSE), Range(tauzMinFitting, tauzMaxFitting));
-      RooAbsReal* nll = ws->pdf("tauzSigPDF")->createNLL(*dataToFit, Extended(kFALSE));
-      // RooAbsReal* nll = ws->pdf("tauzSigPDF")->createNLL(*dataToFit);
-      // Plot the NLL as a function of fb_tauzSig
-      RooPlot* nllFrame = ws->var("fb_tauzSig")->frame(RooFit::Range(0.0, 1.0));
-      nll->plotOn(nllFrame, RooFit::LineColor(kBlue));
-      TCanvas *cNNL = new TCanvas("cNNL", "NNL scan fb", 900, 700);
-      nllFrame->Draw();
-      cNNL->SaveAs(Form("%s/c0NLL_%s.pdf", outDirName.c_str(), rangeLabel.c_str()));
+      // RooAbsReal* nll = ws->pdf("tauzSigPDF")->createNLL(*dataToFit, Extended(kFALSE));
+      // RooAbsReal* nll = ws->pdf("tauzSigPDF")->createNLL(*dataToFit, Extended(kFALSE), Range("fitRangeNorm"), NormRange("fitRangeNorm"));
+      // RooPlot* nllFrame = ws->var("fb_tauzSig")->frame(RooFit::Range(0.0, 1.0));
+      // nll->plotOn(nllFrame, RooFit::LineColor(kBlue));
+      // TCanvas *cNNL = new TCanvas("cNNL", "NNL scan fb", 900, 700);
+      // nllFrame->Draw();
+      // cNNL->SaveAs(Form("%s/c0NLL_%s.pdf", outDirName.c_str(), rangeLabel.c_str()));
 
       cout << "[INFO] done with the tauz Sig fit" << endl;
 
       // Before fixing the parameters, get the number of free parameters
+      // nParTauzRes = ws->pdf("tauzSigPDFoneGaussian")->getParameters(*dataToFit)->selectByAttrib("Constant", kFALSE)->getSize();
       nParTauzRes = ws->pdf("tauzSigPDF")->getParameters(*dataToFit)->selectByAttrib("Constant", kFALSE)->getSize();
       fixParPDF(ws, fitResult_tauz, parIni, ispO, rangeLabel, caseName, 0, 1, 0, 0, 1);
       cout << "[INFO] done with fixing the params for tauz resolution 2nd step" << endl;
@@ -549,6 +551,7 @@ map<string, double> SignalExtraction1Fit(map<string, string>& parIni, RooWorkspa
       // RooDataHist cleanDataHist("cleanDataHist", "Binned dataset without negatieve bins", *ws->var("tauz"), hNoNegativeEntriesTauzBkg);
       */
       // RooFitResult* fitResult_tauzBkg = ws->pdf("tauzBkgPDF")->fitTo(cleanDataHist, Extended(false), SumW2Error(true), RooFit::Save());
+      // ws->var("tauz")->setRange(tauzMinFitting, tauzMaxFitting);
       RooFitResult* fitResult_tauzBkg = ws->pdf("tauzBkgPDF")->fitTo(*ws->data(bkgDataSet), Extended(false), SumW2Error(true), RooFit::Save());
       cout << "[INFO] done with tauz bkg fit" << endl;
       fixParPDF(ws, fitResult_tauzBkg, parIni, ispO, rangeLabel, caseName, 0, 0, 0, 1, 0);
@@ -594,7 +597,7 @@ map<string, double> SignalExtraction1Fit(map<string, string>& parIni, RooWorkspa
     // Fix tauz-resolution parameters from the 1D tauz fit
     // Also get the lambda parameter
     // TODO: actually don't do this when you don't do the 2nd step resolution fit (check if true?)
-    fixParPDF(ws, NULL, parIni, ispO, rangeLabel, caseName, false, true, false, false, true);
+    fixParPDF(ws, NULL, parIni, ispO, rangeLabel, caseName, false, true, false, false, false); // changed last argument to 'false' to check biasLambda
     // Fix tauz-background parameters from the 1D tauz fit
     /*
     if (!isMC) { 
@@ -619,6 +622,7 @@ map<string, double> SignalExtraction1Fit(map<string, string>& parIni, RooWorkspa
       }
     */
     }
+    ws->var("tauz")->setRange(tauzMinFitting, tauzMaxFitting);
     RooFitResult* fitResult_tauzMass = ws->pdf("totPDF_2D")->fitTo(*ws->data("data"), Extended(kTRUE), SumW2Error(true), RooFit::Save());
     std::cout << "\n[INFO] Parameters AFTER fitting 2D data:" << std::endl;
     for (const auto& par : parIni) {
@@ -629,6 +633,7 @@ map<string, double> SignalExtraction1Fit(map<string, string>& parIni, RooWorkspa
     fitResult_tauzMass->Print("v");
     std::cout << "status = " << fitResult_tauzMass->status() << std::endl;
     std::cout << "covQual = " << fitResult_tauzMass->covQual() << std::endl;
+    ws->pdf("totPDF_2D")->getParameters(*ws->data("data"))->Print("v");
   }
 
   TCanvas* can = new TCanvas("can","",800,800);
@@ -785,12 +790,22 @@ map<string, double> SignalExtraction1Fit(map<string, string>& parIni, RooWorkspa
     // Draw non-prompt decay x resolution fit and components
     else {
       // ws->pdf("tauzResPDF")->plotOn(tauzResFrame, Name("tauzResPDF"), LineColor(kBlue), LineStyle(kDashed)); legendEntries["tauzResPDF"] = {"resolution fit","L"};
+      // Two options
+      // 1. using 3 Gaussians
       ws->pdf("tauzSigPDF")->plotOn(tauzResFrame, Components("tauzNprSigPDF"), Name("tauzNprSigPDF"), LineColor(kOrange+2), DrawOption("L")); legendEntries["tauzNprSigPDF"] = {"Non-prompt", "L"};
       ws->pdf("tauzSigPDF")->plotOn(tauzResFrame, Components("tauzPrSigPDF"), Name("tauzPrSigPDF"), LineColor(kGreen+2), DrawOption("L")); legendEntries["tauzPrSigPDF"] = {"Prompt", "L"};
       for (int i=0; i<nGauss; i++) {
         ws->pdf("tauzSigPDF")->plotOn(tauzResFrame, Components(RooArgSet(*ws->pdf(Form("gauss%d_tauzRes", i)))), Name(Form("gauss%d_tauzRes", i)), LineColor(kBlue+i), LineStyle(2+i)); legendEntries[Form("gauss%d_tauzRes", i)] = {Form("exp x Gaussian %d", i),"L"};
       }
       ws->pdf("tauzSigPDF")->plotOn(tauzResFrame, Name("tauzSigPDF"), LineColor(kRed), DrawOption("L")); legendEntries["tauzSigPDF"] = {"Pr + Np signal fit", "L"};
+
+      // 2. using only first Gaussian
+      /*
+      ws->pdf("tauzSigPDFoneGaussian")->plotOn(tauzResFrame, Components("tauzNprSigPDFoneGaussian"), Name("tauzNprSigPDFoneGaussian"), LineColor(kOrange+2), DrawOption("L")); legendEntries["tauzNprSigPDF"] = {"Non-prompt", "L"};
+      ws->pdf("tauzSigPDFoneGaussian")->plotOn(tauzResFrame, Components("tauzPrSigPDF"), Name("tauzPrSigPDF"), LineColor(kGreen+2), DrawOption("L")); legendEntries["tauzPrSigPDF"] = {"Prompt", "L"};
+      ws->pdf("tauzSigPDFoneGaussian")->plotOn(tauzResFrame, Components(RooArgSet(*ws->pdf("gauss0_tauzRes"))), Name("gauss0_tauzRes"), LineColor(kBlue), LineStyle(2)); legendEntries["gauss0_tauzRes"] = {"exp x Gaussian 0", "L"};
+      ws->pdf("tauzSigPDFoneGaussian")->plotOn(tauzResFrame, Name("tauzSigPDFoneGaussian"), LineColor(kRed), DrawOption("L")); legendEntries["tauzSigPDF"] = {"Pr + Np signal fit", "L"};
+      */
     }
 
     RooHist* hpull = tauzResFrame->pullHist();
@@ -956,14 +971,14 @@ map<string, double> SignalExtraction1Fit(map<string, string>& parIni, RooWorkspa
     // previous calculation (doesn't take into account the range?)
     // nPar = ws->pdf("tauzResPDF")->getParameters(*ws->data("data"))->selectByAttrib("Constant",kFALSE)->getSize();
     // TODO: this is used for the bkg fit chi2. Change every chi2ndf to a unique one and put it in the results map in the bottom of the code
-    chi2ndfTauzBkg = tauzResFrame->chiSquare(nParTauzRes);
+    chi2ndf = tauzResFrame->chiSquare(nParTauzRes);
     std::cout << "fit chi2 = " << chi2ndfTauzBkg << std::endl;
 
     // ws->data("sPlotDsSigNeg")->plotOn(tauzResFrame, DataError(RooAbsData::SumW2));
     //padDist->cd();
     fixFrameStyle(tauzResFrame, true);
     tauzResFrame->Draw();
-    TLatex* textVarRes = varLatex(ws, parIni, chi2ndfTauzBkg, fitMass, fitTauz, 1, 0, 0.57, 0.85);
+    TLatex* textVarRes = varLatex(ws, parIni, chi2ndf, fitMass, fitTauz, 1, 0, 0.57, 0.85);
     TLatex* textCutRes = cutLatex(ispO, cutVector, 0.2, 0.8);
     TLegend* legRes = makePlotLegend(tauzResFrame, legendEntries, 0.15, 0.5, 0.3, 0.65); legRes->Draw("same");
     TLatex *textAlice = AliceText(ispO);
@@ -1068,6 +1083,8 @@ map<string, double> SignalExtraction1Fit(map<string, string>& parIni, RooWorkspa
   }
       
   results["chi2ndf"] = chi2ndf;
+  results["chi2ndfTauzNp"] = chi2ndfTauzNp;
+  results["chi2ndfTauzBkg"] = chi2ndfTauzBkg;
   //results["ndf"] = nPar;//fitResult->ndf();
       
   return results;
