@@ -4,13 +4,15 @@ import base64
 import html
 import pandas as pd
 import sys
+import csv
+import re
 
 # ============================================================
 # CONFIGURATION
 # ============================================================
 
 if len(sys.argv) < 3:
-    print("Usage: python makeReport.py PO_CASE_NAME OO_CASE_NAME [DRAW_DIAGNOSTICS]")
+    print("Usage: python drawAllPlotsHtml.py PO_CASE_NAME OO_CASE_NAME [DRAW_DIAGNOSTICS] [MC]")
     sys.exit(1)
 
 PO_CASE_NAME = sys.argv[1]
@@ -22,13 +24,38 @@ DRAW_DIAGNOSTICS = (
     and sys.argv[3].lower() in ("true", "1", "yes", "y")
 )
 
+# Optional fourth argument: true/false
+DRAW_MC = (
+    len(sys.argv) > 4
+    and sys.argv[4].lower() in ("true", "1", "yes", "y")
+)
+
 PO_PLOTS = Path(f"output/outputFits_pO_{PO_CASE_NAME}")
 OO_PLOTS = Path(f"output/outputFits_OO_{OO_CASE_NAME}")
+
+# Existing MC fit plot directories
+PO_MC_PLOTS = Path(f"output/outputFits_pO_MC_{PO_CASE_NAME}")
+OO_MC_PLOTS = Path(f"output/outputFits_OO_MC_{OO_CASE_NAME}")
+
+# MC matching and vertex-association QA directories
+PO_MATCHING_PLOTS = Path("output/MC_matching_pO")
+OO_MATCHING_PLOTS = Path("output/MC_matching_OO")
 
 SUMMARY_PLOTS = Path("plots")
 
 PO_TABLE = Path(f"output/fitSummary_pO_{PO_CASE_NAME}.tsv")
 OO_TABLE = Path(f"output/fitSummary_OO_{OO_CASE_NAME}.tsv")
+
+# MC numerical fitSummary tables
+PO_MC_TABLE = Path(f"output/fitSummary_pO_MC_{PO_CASE_NAME}.tsv")
+OO_MC_TABLE = Path(f"output/fitSummary_OO_MC_{OO_CASE_NAME}.tsv")
+
+# Initial parameter files
+PO_MASS_PARS = Path(f"inputFiles/initialPars_mass_pO_{PO_CASE_NAME}.txt")
+PO_TAUZ_PARS = Path(f"inputFiles/initialPars_tauz_pO_{PO_CASE_NAME}.txt")
+
+OO_MASS_PARS = Path(f"inputFiles/initialPars_mass_OO_{OO_CASE_NAME}.txt")
+OO_TAUZ_PARS = Path(f"inputFiles/initialPars_tauz_OO_{OO_CASE_NAME}.txt")
 
 OUTPUT = Path("plots/comparison_report.html")
 
@@ -46,6 +73,7 @@ print("OO exists:", OO_PLOTS.exists())
 print("OO is directory:", OO_PLOTS.is_dir())
 
 print("Draw NLL and sWeight plots:", DRAW_DIAGNOSTICS)
+print("Draw MC plots and MC tables:", DRAW_MC)
 
 if PO_PLOTS.exists():
     print("PO contents:", list(PO_PLOTS.iterdir())[:10])
@@ -63,12 +91,12 @@ def load_plots(directory, diagnostics=False):
     Load and sort PDF files.
 
     diagnostics=False:
-        Normal fit plots, excluding NLL and sWeights.
+        Normal fit plots, including 0results.pdf files.
 
     diagnostics=True:
         Only NLL and sWeight plots.
 
-    Both exclude the integrated [0,20] bin.
+    Both exclude the integrated [0,20] bin, except 0results.pdf files.
     """
 
     if not directory.is_dir():
@@ -81,15 +109,20 @@ def load_plots(directory, diagnostics=False):
         if not p.is_file() or p.suffix.lower() != ".pdf":
             continue
 
-        if "0_200" in p.name:
+        is_diagnostic = p.stem.startswith(DIAGNOSTIC_PREFIXES)
+        is_results = p.stem.startswith("0results")
+
+        # Keep the existing exclusion for integrated [0,20] plots,
+        # but do not exclude 0results.pdf files.
+        if "0_200" in p.name and not is_results:
             continue
 
-        is_diagnostic = p.stem.startswith(DIAGNOSTIC_PREFIXES)
-
-        if diagnostics and is_diagnostic:
-            plots.append(p)
-        elif not diagnostics and not is_diagnostic:
-            plots.append(p)
+        if diagnostics:
+            if is_diagnostic:
+                plots.append(p)
+        else:
+            if not is_diagnostic:
+                plots.append(p)
 
     return sorted(plots)
 
@@ -126,12 +159,87 @@ def plots_to_html(directory, diagnostics=False):
 
 
 def table_to_html(path):
+    """
+    Read a tab-separated fitSummary table.
+
+    Returns a warning in the HTML if the table is missing or unreadable.
+    """
+
     if not path.is_file():
         print(f"[WARNING] Table does not exist: {path}")
         return f"<p>Table not found: {html.escape(str(path))}</p>"
 
-    df = pd.read_csv(path, sep="\t")
-    return df.to_html(index=False, border=0, classes="data-table")
+    try:
+        df = pd.read_csv(path, sep="\t")
+    except Exception as exc:
+        print(f"[WARNING] Could not read table {path}: {exc}")
+        return f"<p>Could not read table: {html.escape(str(path))}</p>"
+
+    return df.to_html(
+        index=False,
+        border=0,
+        classes="data-table"
+    )
+
+
+def settings_table_to_html(path):
+    """
+    Read semicolon-separated initial parameter files.
+
+    Handles:
+    - Trailing semicolons.
+    - Empty fields.
+    - Rows with more columns than the header.
+    - Missing files.
+    """
+
+    if not path.is_file():
+        print(f"[WARNING] Initial parameter file does not exist: {path}")
+        return f"<p>File not found: {html.escape(str(path))}</p>"
+
+    with path.open("r", encoding="utf-8-sig", newline="") as f:
+        rows = list(csv.reader(f, delimiter=";"))
+
+    # Remove completely empty rows.
+    rows = [row for row in rows if any(value.strip() for value in row)]
+
+    if not rows:
+        return "<p>Initial parameter file is empty.</p>"
+
+    # Remove trailing empty fields caused by final semicolons.
+    rows = [
+        row[:-1] if row and row[-1].strip() == "" else row
+        for row in rows
+    ]
+
+    header = [value.strip() for value in rows[0]]
+    data = rows[1:]
+
+    # Handle rows containing more fields than the header.
+    max_columns = max([len(header)] + [len(row) for row in data])
+
+    if len(header) < max_columns:
+        original_header_length = len(header)
+
+        for i in range(original_header_length, max_columns):
+            header.append(
+                f"Additional parameter {i - original_header_length + 1}"
+            )
+
+    # Pad shorter rows.
+    data = [
+        row + [""] * (max_columns - len(row))
+        for row in data
+    ]
+
+    df = pd.DataFrame(data, columns=header)
+
+    return df.to_html(
+        index=False,
+        border=0,
+        classes="data-table settings-table",
+        na_rep=""
+    )
 
 
 def summary_plots_to_html(directory, prefix):
@@ -152,6 +260,139 @@ def summary_plots_to_html(directory, prefix):
     return "\n".join(image_to_html(p) for p in plots)
 
 
+def matching_pt_bin_key(path):
+    """
+    Extract numerical pT-bin boundaries from filenames such as:
+        mass_matching_pO_pt_0_1.pdf
+        tauz_vertexAssoc_pO_pt_6_12.pdf
+
+    Returns a numerical sorting key.
+    """
+
+    match = re.search(
+        r"_pt_(-?\d+(?:_\d+)?)_(-?\d+(?:_\d+)?)$",
+        path.stem
+    )
+
+    if not match:
+        return (float("inf"), float("inf"), path.name)
+
+    pt_min = float(match.group(1).replace("_", "."))
+    pt_max = float(match.group(2).replace("_", "."))
+
+    return (pt_min, pt_max, path.name)
+
+
+def matching_qa_to_html(directory, system):
+    """
+    Load matching, vertex-association, and joint true-matching/
+    true-association QA plots.
+
+    For each pT bin, display:
+        1. Mass matching
+        2. Tauz matching
+        3. Mass vertex association
+        4. Tauz vertex association
+        5. Mass: true matching AND true association
+        6. Tauz: true matching AND true association
+
+    The pT bins are sorted numerically.
+    """
+
+    if not directory.is_dir():
+        print(f"[WARNING] MC matching directory does not exist: {directory}")
+        return "<p>MC matching and vertex-association directory not found.</p>", 0
+
+    prefixes = (
+        f"mass_matching_{system}_",
+        f"tauz_matching_{system}_",
+        f"mass_vertexAssoc_{system}_",
+        f"tauz_vertexAssoc_{system}_",
+        f"mass_trueMatching_trueAssociation_{system}_",
+        f"tauz_trueMatching_trueAssociation_{system}_"
+    )
+
+    plots = [
+        p for p in directory.glob("*.pdf")
+        if p.is_file()
+        and p.stem.startswith(prefixes)
+    ]
+
+    print("\n[DEBUG] Total selected plots:", len(plots))
+    print("[DEBUG] Selected true-matching plots:")
+
+    for p in plots:
+        if "trueMatching" in p.name:
+            print("  ", p.name)
+
+    if not plots:
+        print(f"[WARNING] No matching QA PDFs found in {directory}")
+        return "<p>No matching or vertex-association QA plots found.</p>", 0
+
+    plots = sorted(plots, key=matching_pt_bin_key)
+
+    # Group plots by pT bin.
+    grouped = {}
+
+    for p in plots:
+        match = re.search(r"_pt_(.+)$", p.stem)
+
+        if not match:
+            continue
+
+        pt_label = match.group(1)
+        grouped.setdefault(pt_label, []).append(p)
+
+    # Define a consistent order within each pT bin.
+    plot_order = {
+        "mass_matching": 0,
+        "tauz_matching": 1,
+        "mass_vertexAssoc": 2,
+        "tauz_vertexAssoc": 3,
+        "mass_trueMatching_trueAssociation": 4,
+        "tauz_trueMatching_trueAssociation": 5
+    }
+
+    sections = []
+
+    for pt_label in sorted(
+        grouped.keys(),
+        key=lambda label: (
+            float(label.split("_")[0]),
+            float(label.split("_")[-1])
+        )
+    ):
+        bin_plots = grouped[pt_label]
+
+        print(f"\n[DEBUG] pT bin: {pt_label}")
+
+        for p in bin_plots:
+            print("  ", p.name)
+
+        bin_plots.sort(
+            key=lambda p: next(
+                (
+                    order
+                    for prefix, order in plot_order.items()
+                    if p.stem.startswith(f"{prefix}_{system}_")
+                ),
+                99
+            )
+        )
+
+        pt_min, pt_max = pt_label.split("_", 1)
+        pt_title = f"{pt_min}–{pt_max} GeV/c"
+
+        sections.append(f"""
+        <h4>pT = {html.escape(pt_title)}</h4>
+        <div class="plot-row">
+            {"".join(image_to_html(p) for p in bin_plots)}
+        </div>
+        """)
+
+    return "\n".join(sections), len(plots)
+
+
 # ============================================================
 # BUILD REPORT
 # ============================================================
@@ -160,7 +401,7 @@ def summary_plots_to_html(directory, prefix):
 po_plots_html = plots_to_html(PO_PLOTS, diagnostics=False)
 oo_plots_html = plots_to_html(OO_PLOTS, diagnostics=False)
 
-# NLL and sWeight plots (only if enabled)
+# NLL and sWeight plots
 if DRAW_DIAGNOSTICS:
     po_diagnostics_html = plots_to_html(PO_PLOTS, diagnostics=True)
     oo_diagnostics_html = plots_to_html(OO_PLOTS, diagnostics=True)
@@ -169,9 +410,16 @@ if DRAW_DIAGNOSTICS:
 po_summary_html = summary_plots_to_html(SUMMARY_PLOTS, "pO")
 oo_summary_html = summary_plots_to_html(SUMMARY_PLOTS, "OO")
 
-# Numerical tables
+# Nominal numerical tables
 po_table_html = table_to_html(PO_TABLE)
 oo_table_html = table_to_html(OO_TABLE)
+
+# Initial parameter tables
+po_mass_pars_html = settings_table_to_html(PO_MASS_PARS)
+po_tauz_pars_html = settings_table_to_html(PO_TAUZ_PARS)
+
+oo_mass_pars_html = settings_table_to_html(OO_MASS_PARS)
+oo_tauz_pars_html = settings_table_to_html(OO_TAUZ_PARS)
 
 
 # ============================================================
@@ -186,13 +434,125 @@ if DRAW_DIAGNOSTICS:
 
     <h3>pO NLL and sWeights — {html.escape(PO_CASE_NAME)}</h3>
     <div class="plot-row">
-    {po_diagnostics_html}
+        {po_diagnostics_html}
     </div>
 
     <h3>OO NLL and sWeights — {html.escape(OO_CASE_NAME)}</h3>
     <div class="plot-row">
-    {oo_diagnostics_html}
+        {oo_diagnostics_html}
     </div>
+    """
+
+
+# ============================================================
+# INITIAL PARAMETER SECTION
+# ============================================================
+
+initial_parameters_section = f"""
+<h2>Initial fit parameters</h2>
+
+<h3>pO — {html.escape(PO_CASE_NAME)}</h3>
+
+<div class="settings-pair">
+
+    <div class="settings-container">
+        <h4>Mass</h4>
+        {po_mass_pars_html}
+    </div>
+
+    <div class="settings-container">
+        <h4>Tauz</h4>
+        {po_tauz_pars_html}
+    </div>
+
+</div>
+
+<h3>OO — {html.escape(OO_CASE_NAME)}</h3>
+
+<div class="settings-pair">
+
+    <div class="settings-container">
+        <h4>Mass</h4>
+        {oo_mass_pars_html}
+    </div>
+
+    <div class="settings-container">
+        <h4>Tauz</h4>
+        {oo_tauz_pars_html}
+    </div>
+
+</div>
+"""
+
+
+# ============================================================
+# OPTIONAL MC SECTION — ALWAYS AT THE BOTTOM
+# ============================================================
+
+mc_section = ""
+
+if DRAW_MC:
+
+    # Existing MC fit plots
+    po_mc_plots_html = plots_to_html(PO_MC_PLOTS, diagnostics=False)
+    oo_mc_plots_html = plots_to_html(OO_MC_PLOTS, diagnostics=False)
+
+    # MC numerical fitSummary tables for BOTH collision systems
+    po_mc_table_html = table_to_html(PO_MC_TABLE)
+    oo_mc_table_html = table_to_html(OO_MC_TABLE)
+
+    # MC matching and vertex-association QA plots
+    po_matching_html, n_po_matching = matching_qa_to_html(
+        PO_MATCHING_PLOTS, "pO"
+    )
+
+    oo_matching_html, n_oo_matching = matching_qa_to_html(
+        OO_MATCHING_PLOTS, "OO"
+    )
+
+    mc_section = f"""
+    <h2>MC studies</h2>
+
+    <h3>MC fit plots</h3>
+
+    <h4>pO MC fits — {html.escape(PO_CASE_NAME)}</h4>
+    <div class="plot-row">
+        {po_mc_plots_html}
+    </div>
+
+    <h4>OO MC fits — {html.escape(OO_CASE_NAME)}</h4>
+    <div class="plot-row">
+        {oo_mc_plots_html}
+    </div>
+
+    <h3>MC numerical results</h3>
+
+    <div class="tables">
+
+        <div class="table-container">
+            <h4>pO MC fitSummary — {html.escape(PO_CASE_NAME)}</h4>
+            {po_mc_table_html}
+        </div>
+
+        <div class="table-container">
+            <h4>OO MC fitSummary — {html.escape(OO_CASE_NAME)}</h4>
+            {oo_mc_table_html}
+        </div>
+
+    </div>
+
+    <h3>MC matching and vertex association</h3>
+
+    <p>
+        Matching and vertex-association distributions are shown separately
+        for each pT bin. Each bin contains mass and tauz distributions.
+    </p>
+
+    <h4>pO matching and vertex association</h4>
+    {po_matching_html}
+
+    <h4>OO matching and vertex association</h4>
+    {oo_matching_html}
     """
 
 
@@ -229,6 +589,11 @@ h3 {{
     margin-top: 25px;
 }}
 
+h4 {{
+    margin-top: 15px;
+    margin-bottom: 10px;
+}}
+
 .plot-row {{
     display: flex;
     flex-wrap: nowrap;
@@ -263,6 +628,7 @@ h3 {{
 
 .table-container {{
     overflow-x: auto;
+    min-width: 0;
 }}
 
 .data-table {{
@@ -282,15 +648,59 @@ h3 {{
     background: #eeeeee;
 }}
 
+.settings-pair {{
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 25px;
+    margin-top: 15px;
+    margin-bottom: 30px;
+    align-items: start;
+}}
+
+.settings-container {{
+    min-width: 0;
+    overflow-x: auto;
+}}
+
+.settings-table {{
+    width: 100%;
+}}
+
+.settings-table th {{
+    background: #e5e5e5;
+}}
+
+.settings-table td {{
+    background: #fafafa;
+}}
+
 @media print {{
+
     .plot-row {{
         overflow: visible;
-        flex-wrap: wrap;
+        flex-wrap: nowrap;
     }}
 
     .plot {{
         flex: 0 0 23%;
     }}
+
+    .settings-pair {{
+        grid-template-columns: 1fr 1fr;
+    }}
+
+    .tables {{
+        grid-template-columns: 1fr 1fr;
+    }}
+
+    .settings-container {{
+        overflow: visible;
+    }}
+
+    .settings-table {{
+        font-size: 9px;
+    }}
+
 }}
 
 </style>
@@ -300,31 +710,51 @@ h3 {{
 
 <h1>pO and OO comparison</h1>
 
+
+<!-- ========================================================
+     NORMAL FIT PLOTS
+     ======================================================== -->
+
 <h2>Fit plots</h2>
 
 <h3>pO fits — {html.escape(PO_CASE_NAME)}</h3>
 <div class="plot-row">
-{po_plots_html}
+    {po_plots_html}
 </div>
 
 <h3>OO fits — {html.escape(OO_CASE_NAME)}</h3>
 <div class="plot-row">
-{oo_plots_html}
+    {oo_plots_html}
 </div>
 
+
+<!-- ========================================================
+     DIAGNOSTICS
+     ======================================================== -->
+
 {diagnostics_section}
+
+
+<!-- ========================================================
+     SUMMARY PLOTS
+     ======================================================== -->
 
 <h2>Summary plots</h2>
 
 <h3>pO summary</h3>
 <div class="plot-row">
-{po_summary_html}
+    {po_summary_html}
 </div>
 
 <h3>OO summary</h3>
 <div class="plot-row">
-{oo_summary_html}
+    {oo_summary_html}
 </div>
+
+
+<!-- ========================================================
+     NOMINAL NUMERICAL RESULTS
+     ======================================================== -->
 
 <h2>Numerical results</h2>
 
@@ -342,9 +772,25 @@ h3 {{
 
 </div>
 
+
+<!-- ========================================================
+     INITIAL PARAMETERS
+     ======================================================== -->
+
+{initial_parameters_section}
+
+
+<!-- ========================================================
+     MC SECTION — KEEP AT THE VERY BOTTOM
+     ======================================================== -->
+
+{mc_section}
+
+
 </body>
 </html>
 """
+
 
 # ============================================================
 # SAVE REPORT
@@ -362,5 +808,21 @@ if DRAW_DIAGNOSTICS:
     print(f"pO NLL and sWeights: {len(load_plots(PO_PLOTS, diagnostics=True))}")
     print(f"OO NLL and sWeights: {len(load_plots(OO_PLOTS, diagnostics=True))}")
 
+if DRAW_MC:
+    print(f"pO MC fits: {len(load_plots(PO_MC_PLOTS, diagnostics=False))}")
+    print(f"OO MC fits: {len(load_plots(OO_MC_PLOTS, diagnostics=False))}")
+
+    print(f"pO MC fitSummary exists: {PO_MC_TABLE.exists()} ({PO_MC_TABLE})")
+    print(f"OO MC fitSummary exists: {OO_MC_TABLE.exists()} ({OO_MC_TABLE})")
+
+    print(f"pO matching/vertex-association plots: {n_po_matching}")
+    print(f"OO matching/vertex-association plots: {n_oo_matching}")
+
 print(f"pO summary: {len(list(SUMMARY_PLOTS.glob('pO_*.pdf')))}")
 print(f"OO summary: {len(list(SUMMARY_PLOTS.glob('OO_*.pdf')))}")
+
+print("\nInitial parameter files:")
+print("pO mass:", PO_MASS_PARS.exists(), PO_MASS_PARS)
+print("pO tauz:", PO_TAUZ_PARS.exists(), PO_TAUZ_PARS)
+print("OO mass:", OO_MASS_PARS.exists(), OO_MASS_PARS)
+print("OO tauz:", OO_TAUZ_PARS.exists(), OO_TAUZ_PARS)
