@@ -10,7 +10,7 @@
 RUN_ANALYSIS=true
 MC=false
 DO_QC=true
-SAVE_LOG=false
+SAVE_LOG=true
 SPLOT_QA=false
 
 # Collision systems

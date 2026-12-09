@@ -28,6 +28,9 @@
 #include "RooPolynomial.h"
 #include "RooFormulaVar.h"
 #include "RooAddModel.h"
+#include "RooMinimizer.h"
+#include <memory>
+#include <cmath>
 
 #include "inputUtils.h"
 
@@ -211,7 +214,7 @@ void buildPDF_tauzRes(RooWorkspace* ws, map<string, string> parIni){
   ws->factory("RooGaussModel::gauss2(tauz, mean_tauzRes, sigma2_tauzRes)");
   ws->factory("RooGaussModel::gauss3(tauz, mean_tauzRes, sigma3_tauzRes)");
 
-  ws->factory("RooAddModel::tauzResModel({gauss0, gauss1, gauss2, gauss3},{fGaus0_tauzRes, fGaus1_tauzRes, fGaus2_tauzRes})");
+  ws->factory("RooAddModel::tauzResModel({gauss0, gauss1, gauss2, gauss3}, {fGaus0_tauzRes, fGaus1_tauzRes, fGaus2_tauzRes})");
   }
 }
 void buildPDF_tauzBkg(RooWorkspace* ws, map<string, string> parIni) {
@@ -283,6 +286,14 @@ void buildPDF_2D(RooWorkspace* ws, bool isMC) {
   ws->factory("PROD::tauzMassNprPsi2sPDF(tauzNprSigPDF, psi2sPDF_mass)");
   ws->factory("SUM::tauzMassTotPsi2sPDF(b_psi2s_tauzMass*tauzMassNprPsi2sPDF, tauzMassPrPsi2sPDF)");
 
+  // The mass components are RooExtendPdfs carrying the 1D yields (fJpsi_mass, fPsi2s_mass, fBkg_mass).
+  // In the 2D model the yields are fJpsi/fPsi2s/fBkg_tauzMass, so the 1D yields have no effect on the
+  // likelihood. Left floating, they are flat directions: HESSE finds a zero 2nd derivative, returns a
+  // non-positive-definite matrix and every 2D error comes out as 0. Freeze them.
+  for (const char* yieldName : {"fJpsi_mass", "fPsi2s_mass", "fBkg_mass"}) {
+    if (RooRealVar* y = ws->var(yieldName)) y->setConstant(kTRUE);
+  }
+
   if (!isMC) {
     ws->factory("PROD::tauzMassPrBkgPDF(tauzPrBkgPDF, bkgPDF_mass)");
     ws->factory("PROD::tauzMassNprBkgPDF(tauzNprBkgPDF, bkgPDF_mass)");
@@ -306,8 +317,8 @@ void setDefaultParameters(map<string, string>& parIni, double nEntriesDS) {
   
   std::map<std::string, std::vector<double>> varMap;
   varMap["b_jpsi_tauzMass"] = {0.2, 0.01, 0.5};
-  varMap["b_psi2s_tauzMass"] = {0.2, 0, 1};
-  varMap["b_bkg_tauzMass"] = {0.2, 0, 1};
+  varMap["b_psi2s_tauzMass"] = {0.2, 0.01, 1};
+  varMap["b_bkg_tauzMass"] = {0.2, 0.01, 1};
   varMap["fJpsi_tauzMass"] = {0.01*nEntriesDS, 0, 2.0*nEntriesDS};
   varMap["fPsi2s_tauzMass"] = {0.0001*nEntriesDS, 0, 2.0*nEntriesDS};
   varMap["fBkg_tauzMass"] = {0.1*nEntriesDS, 0, 2.0*nEntriesDS};
@@ -360,7 +371,7 @@ void setDefaultParameters(map<string, string>& parIni, double nEntriesDS) {
     varMap["fGaus2_tauzRes"] = {0.05, 0, 1};
   }
 
-  varMap["fb_tauzSig"] = {0.1, 0.1, 0.6};
+  // varMap["fb_tauzSig"] = {0.1, 0.1, 0.6};
   varMap["lambdaDssNpr_tauzSig"] = {0.0014, 0.0001, 0.0050};
   
   varMap["fDfssNpr_tauzBkg"] = {0.8, 0.2, 0.9};
@@ -390,6 +401,7 @@ void setDefaultParameters(map<string, string>& parIni, double nEntriesDS) {
 void fixParPDF(RooWorkspace* ws, RooFitResult* fitResult, map<string, string> &parIni, bool ispO, string rangeLabel, const char *caseName, bool fromMassPDF, bool fromTauzResPDF, bool fromNpTauzResPDF, bool fromTauzBkgPDF, bool biasLambdaPar) {
   std::vector<std::string> fixedPars;
   std::vector<std::string> biasedPars; // used as input for 2nd step of resolution fit
+  std::vector<std::string> startPars;  // 1D values used only as floating start values
   double bias = 0.;
   if (fromMassPDF) {
     if (parIni["modelSig_mass"]=="Gauss") {
@@ -494,18 +506,24 @@ void fixParPDF(RooWorkspace* ws, RooFitResult* fitResult, map<string, string> &p
   }
 }
 
-else if (fromTauzBkgPDF) {
-  if (parIni["modelNpr_tauzBkg"] == "TripleDecay") {
-    fixedPars.push_back("fDfssNpr_tauzBkg");
-    fixedPars.push_back("fDNpr_tauzBkg");
-    fixedPars.push_back("lambdaDssNpr_tauzBkg");
-    fixedPars.push_back("lambdaDdsNpr_tauzBkg");
-    fixedPars.push_back("lambdaDfNpr_tauzBkg");
+  else if (fromTauzBkgPDF) {
+    if (parIni["modelNpr_tauzBkg"] == "TripleDecay") {
+      fixedPars.push_back("fDfssNpr_tauzBkg");
+      fixedPars.push_back("fDNpr_tauzBkg");
+      fixedPars.push_back("lambdaDssNpr_tauzBkg");
+      fixedPars.push_back("lambdaDdsNpr_tauzBkg");
+      fixedPars.push_back("lambdaDfNpr_tauzBkg");
+    }
+    fixedPars.push_back("fb_tauzBkg");
   }
-  fixedPars.push_back("fb_tauzBkg");
-}
 
-if (biasLambdaPar) { biasedPars.push_back("lambdaDssNpr_tauzSig"); }
+  // Bias lambda only. fb (b_jpsi_tauzMass) must stay floating in its config range;
+  // freezing it gives a zero error in every bin and the fb histogram draws as an outline.
+  if (biasLambdaPar) {
+    bias = 0.3;
+    biasedPars.push_back("lambdaDssNpr_tauzSig");
+    startPars.push_back("b_jpsi_tauzMass");
+  }
 
   // TODO: add mc labels in file names
   if (!fitResult) {
@@ -540,6 +558,13 @@ if (biasLambdaPar) { biasedPars.push_back("lambdaDssNpr_tauzSig"); }
         else { cout << "[ERROR] Parameter " << par << " not found in " << resFileName << endl; }
     }
 
+    // Read start values (floating; config range is kept)
+    for (const auto& par : startPars) {
+        fixValues[par] = 0.0;
+        if (resTree->GetBranch(par.c_str())) { resTree->SetBranchAddress(par.c_str(), &fixValues[par]); }
+        else { cout << "[ERROR] Parameter " << par << " not found in " << resFileName << endl; }
+    }
+
     resTree->GetEntry(0);
 
     // FIXED PARAMETERS: always constant, regardless of bias
@@ -554,7 +579,21 @@ if (biasLambdaPar) { biasedPars.push_back("lambdaDssNpr_tauzSig"); }
         var->setConstant(kTRUE);
     }
 
-    // BIASED PARAMETERS: allowed to vary within the bias range
+    // START VALUES: 1D result is the initial value only. Do not shrink the range or freeze the parameter.
+    for (const auto& par : startPars) {
+        RooRealVar* var = ws->var(par.c_str());
+        if (!var) { cout << "[ERROR] Variable " << par << " not found in workspace" << endl; continue; }
+        if (!resTree->GetBranch(par.c_str())) continue;
+
+        double val = std::min(std::max(fixValues[par], var->getMin()), var->getMax());
+        var->setVal(val);
+        cout << "[INFO] Starting " << par << " = " << var->getVal()
+             << ", range = [" << var->getMin() << ", " << var->getMax()
+             << "], constant = " << var->isConstant() << endl;
+    }
+
+    // BIASED PARAMETERS: allowed to vary within the bias range.
+    // Set the range before setVal, otherwise a value outside the config range is clipped first.
     for (const auto& par : biasedPars) {
         RooRealVar* var = ws->var(par.c_str());
         if (!var) { cout << "[ERROR] Variable " << par << " not found in workspace" << endl; continue; }
@@ -564,12 +603,13 @@ if (biasLambdaPar) { biasedPars.push_back("lambdaDssNpr_tauzSig"); }
 
         cout << "[INFO] Biasing " << par << " = " << val << endl;
 
-        var->setVal(val);
-
-        if (bias == 0.) { var->setConstant(kTRUE); }
+        if (bias == 0. || delta == 0.) {
+          var->setVal(val);
+          var->setConstant(kTRUE);
+        }
         else {
-          var->setMin(val - delta);
-          var->setMax(val + delta);
+          var->setRange(val - delta, val + delta);
+          var->setVal(val);
           var->setConstant(kFALSE);
         }
         cout << "       value = " << var->getVal() << ", range = [" << var->getMin() << ", " << var->getMax() << "], constant = " << var->isConstant() << endl;
@@ -609,22 +649,151 @@ if (biasLambdaPar) { biasedPars.push_back("lambdaDssNpr_tauzSig"); }
       }
     }
     // TODO: this can be included above?
+    // This also biases the fb
+    // Basically everything for the 2D fit, to guarantee they have good initial values...
+    /*
     if (biasLambdaPar) {
       double biasLambda = 0.3;
       fitResult->Print();
-      std::string par = "lambdaDssNpr_tauzSig";
-      RooRealVar* var = (RooRealVar*) fitResult->floatParsFinal().find(par.c_str());
-      cout << "[INFO] let's bias " << par << endl;
-      ws->var(par.c_str())->setVal(var->getVal());
+      std::vector<std::string> vPars = {"lambdaDssNpr_tauzSig", "b_jpsi_tauzMass"};
+      for (auto& par : vPars) {
+        RooRealVar* var = (RooRealVar*) fitResult->floatParsFinal().find(par.c_str());
+        cout << "[INFO] let's bias " << par << endl;
+        ws->var(par.c_str())->setVal(var->getVal());
         ws->var(par.c_str())->setMin(var->getVal() - biasLambda * std::abs(var->getVal()));
         ws->var(par.c_str())->setMax(var->getVal() + biasLambda * std::abs(var->getVal()));
         if (bias == 0) { ws->var(par.c_str())->setConstant(kTRUE); }
-          cout << "       value = " << var->getVal()
-              << ", range = [" << var->getVal() - biasLambda * std::abs(var->getVal())
-              << ", " << var->getVal() + biasLambda * std::abs(var->getVal()) << "]"
-              << endl;
-      // After 2nd step of resolution fit, the lambda parameter will be initialised for the 2D fits later
-      // TODO: check if the 2D fits correctly take the parameters from the 2nd step...
+        cout << " value = " << var->getVal() << ", range = [" << var->getVal() - biasLambda * std::abs(var->getVal()) << ", " << var->getVal() + biasLambda * std::abs(var->getVal()) << "]" << endl; }
+        // After 2nd step of resolution fit, the lambda parameter will be initialised for the 2D fits later
+        // TODO: check if the 2D fits correctly take the parameters from the 2nd step...
+    }
+    */
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Numerical protection for the exp (x) Gaussian convolutions (RooDecay + RooGaussModel).
+//
+// The analytic convolution of exp(-|t|/tau) with a Gaussian of width sigma contains the factor
+//   exp( sigma^2/(2 tau^2) + |t|/tau ) * erfc(...)
+// When tau << sigma (e.g. sigma2_tauzRes ~ 0.009 ns and a decay length that MIGRAD pushes to ~1e-4 ns)
+// the exponential overflows to inf, the erfc underflows to 0 and the product is NaN. This is the
+// "RooGaussModel::analyticalIntegral(...) got nan during case 3" error in the tauz background fit,
+// and every such step forces MIGRAD to back out, leaving broken covariance matrices.
+//
+// A decay length much shorter than the widest resolution Gaussian is indistinguishable from the
+// resolution itself, so the lower bound below costs no physics. For each lambda in `pdf` it is
+//   tau_min = sigma^2 / ( -L + sqrt(L^2 + 2 E sigma^2) ),   which solves  sigma^2/(2 tau^2) + L/tau = E
+// with L the largest |tauz| in the current tauz range and E = kMaxConvExponent (exp(E) fits in a double).
+// Call it right before a fit, after the resolution parameters have been fixed/biased.
+// ---------------------------------------------------------------------------------------------
+void protectDecayLambdas(RooWorkspace* ws, RooAbsPdf* pdf) {
+  const double kMaxConvExponent = 400.; // exp(709) overflows; keep a safe margin
+  RooRealVar* tauz = ws->var("tauz");
+  if (!pdf || !tauz) return;
+  const double L = std::max(std::abs(tauz->getMin()), std::abs(tauz->getMax()));
+
+  std::unique_ptr<RooArgSet> vars{pdf->getVariables()};
+  double sigmaMax = 0.;
+  std::vector<RooRealVar*> lambdas;
+  for (RooAbsArg* arg : *vars) {
+    RooRealVar* v = dynamic_cast<RooRealVar*>(arg);
+    if (!v) continue;
+    std::string name = v->GetName();
+    if (name.rfind("sigma", 0) == 0 && name.find("_tauzRes") != std::string::npos && name.rfind("free_", 0) != 0) {
+      // floating sigma: the fit can reach the upper edge of its range
+      sigmaMax = std::max(sigmaMax, v->isConstant() ? v->getVal() : v->getMax());
+    }
+    if (name.rfind("lambda", 0) == 0) lambdas.push_back(v);
+  }
+  if (sigmaMax <= 0. || lambdas.empty()) return;
+
+  const double tauMin = sigmaMax * sigmaMax / (-L + std::sqrt(L * L + 2. * kMaxConvExponent * sigmaMax * sigmaMax));
+  cout << "[INFO] protectDecayLambdas(" << pdf->GetName() << "): sigma_max = " << sigmaMax
+       << ", |tauz|_max = " << L << " -> lambda_min = " << tauMin << endl;
+
+  for (RooRealVar* lam : lambdas) {
+    if (lam->isConstant()) {
+      if (lam->getVal() < tauMin) {
+        cout << "[WARNING] constant " << lam->GetName() << " = " << lam->getVal() << " is below the numerically safe "
+             << tauMin << " -> raised to it" << endl;
+        lam->setVal(tauMin);
+      }
+      continue;
+    }
+    if (lam->getMin() < tauMin) {
+      if (lam->getMax() <= tauMin) lam->setMax(2. * tauMin);
+      lam->setMin(tauMin);
+      if (lam->getVal() < tauMin) lam->setVal(std::min(2. * tauMin, 0.5 * (tauMin + lam->getMax())));
+      cout << "[INFO]   " << lam->GetName() << " range -> [" << lam->getMin() << ", " << lam->getMax()
+           << "], start = " << lam->getVal() << endl;
     }
   }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Fit wrapper (same strategy as FitPdf in SUBARooFitterPDFs.h):
+//   1) Minuit2/MIGRAD, Strategy 1, NLL offsetting, recovery from undefined regions, HESSE
+//   2) if that does not converge (status != 0 or covariance not accurate): SIMPLEX warm-up from the
+//      current point, then MIGRAD at Strategy 2. The deeper usable minimum is kept.
+// SumW2Error is only used for weighted (sPlot) data; for the unweighted 2D fit it would just be an
+// extra (and fragile) matrix inversion.
+// ---------------------------------------------------------------------------------------------
+bool fitFailed(const RooFitResult* r) {
+  if (!r) return true;
+  if (r->status() != 0) return true;
+  // covQual: -1 = externally provided (SumW2 correction), 0 = not calculated, 1 = approximate, 2 = forced pos-def, 3 = accurate
+  return r->covQual() == 0 || r->covQual() == 1;
+}
+
+RooFitResult* runFitPass(RooAbsPdf* pdf, RooAbsData* data, bool extended, const char* rangeName, int strategy) {
+  const bool weighted = data->isWeighted();
+  RooCmdArg rangeArg = rangeName ? RooFit::Range(rangeName) : RooCmdArg::none();
+  return pdf->fitTo(*data, RooFit::Extended(extended), RooFit::SumW2Error(weighted), rangeArg,
+                    RooFit::Minimizer("Minuit2", "Migrad"), RooFit::Strategy(strategy), RooFit::Offset(true),
+                    RooFit::RecoverFromUndefinedRegions(1.), RooFit::Hesse(true), RooFit::Save(),
+                    RooFit::PrintEvalErrors(3));
+}
+
+RooFitResult* robustFitTo(RooAbsPdf* pdf, RooAbsData* data, bool extended, const char* rangeName = nullptr) {
+  RooFitResult* result = runFitPass(pdf, data, extended, rangeName, 1);
+  if (!fitFailed(result)) return result;
+
+  cout << "[WARNING] Fit of " << pdf->GetName() << " not converged (status = " << (result ? result->status() : -999)
+       << ", covQual = " << (result ? result->covQual() : -999)
+       << ") -> retrying with a SIMPLEX warm-up and MIGRAD Strategy 2" << endl;
+
+  {
+    RooCmdArg rangeArg = rangeName ? RooFit::Range(rangeName) : RooCmdArg::none();
+    std::unique_ptr<RooAbsReal> nll{pdf->createNLL(*data, RooFit::Extended(extended), rangeArg, RooFit::Offset(true))};
+    RooMinimizer m(*nll);
+    m.setPrintLevel(-1);
+    m.setStrategy(0);
+    m.setRecoverFromNaNStrength(1.);
+    m.minimize("Minuit2", "Simplex");
+  }
+  RooFitResult* retry = runFitPass(pdf, data, extended, rangeName, 2);
+
+  const bool nominalUsable = !fitFailed(result);
+  const bool retryUsable = !fitFailed(retry);
+  const bool retryDeeper = retry && result && retry->minNll() < result->minNll();
+  if (retry && (!result || (retryUsable && (!nominalUsable || retryDeeper)) || (!nominalUsable && retryDeeper))) {
+    cout << "[INFO] Retry accepted: status = " << retry->status() << ", covQual = " << retry->covQual() << endl;
+    delete result;
+    return retry;
+  }
+  // keep the nominal result and put its parameters back into the pdf
+  cout << "[INFO] Retry not better, keeping the nominal fit" << endl;
+  if (result) {
+    std::unique_ptr<RooArgSet> pars{pdf->getParameters(*data)};
+    for (RooAbsArg* arg : result->floatParsFinal()) {
+      RooRealVar* fitVar = static_cast<RooRealVar*>(arg);
+      if (RooRealVar* v = dynamic_cast<RooRealVar*>(pars->find(fitVar->GetName()))) {
+        v->setVal(fitVar->getVal());
+        v->setError(fitVar->getError());
+      }
+    }
+  }
+  delete retry;
+  return result;
 }

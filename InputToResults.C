@@ -2,6 +2,7 @@
 #include <vector>
 #include <iostream>
 #include <algorithm>
+#include <cmath>
 #include <stdio.h>
 #include <TSystem.h>
 #include <TFile.h>
@@ -30,8 +31,8 @@ void InputToResults(bool ispO=true, bool isMC=false, const char *caseName = "nom
   gROOT->ProcessLine(".L RooExtCBShape.cxx+");
   gROOT->ProcessLine(".L Libs/VWGPdf.cxx+");
   // Enable the lines below to make roofit shut up its verbosity (or enable for debugging)
-  RooMsgService::instance().setSilentMode(true);
-  RooMsgService::instance().setGlobalKillBelow(RooFit::ERROR);
+  // RooMsgService::instance().setSilentMode(true);
+  // RooMsgService::instance().setGlobalKillBelow(RooFit::ERROR);
 
   // TODO: Make coherent and consistent the values for the sidebands everywhere...
   bool doSplot = false; bool doSideBands = false;
@@ -201,8 +202,8 @@ void signalExtraction(bool ispO, bool isMC, const char *caseName, const char *me
       double fGaus1_tauzRes_err;
       double fGaus2_tauzRes;
       double fGaus2_tauzRes_err;
-      double fb_tauzSig;
-      double fb_tauzSig_err;
+      // double fb_tauzSig;
+      // double fb_tauzSig_err;
       double lambdaDssNpr_tauzSig;
       double lambdaDssNpr_tauzSig_err;
     };
@@ -399,8 +400,8 @@ void signalExtraction(bool ispO, bool isMC, const char *caseName, const char *me
     summaryRow.fGaus1_tauzRes_err = getResult("fGaus1_tauzRes_err");
     summaryRow.fGaus2_tauzRes = getResult("fGaus2_tauzRes");
     summaryRow.fGaus2_tauzRes_err = getResult("fGaus2_tauzRes_err");
-    summaryRow.fb_tauzSig = getResult("fb_tauzSig");
-    summaryRow.fb_tauzSig_err = getResult("fb_tauzSig_err");
+    // summaryRow.fb_tauzSig = getResult("fb_tauzSig");
+    // summaryRow.fb_tauzSig_err = getResult("fb_tauzSig_err");
     summaryRow.lambdaDssNpr_tauzSig = getResult("lambdaDssNpr_tauzSig");
     summaryRow.lambdaDssNpr_tauzSig_err = getResult("lambdaDssNpr_tauzSig_err");
 
@@ -489,12 +490,12 @@ void signalExtraction(bool ispO, bool isMC, const char *caseName, const char *me
     << "fGaus0_tauzRes\t"
     << "fGaus1_tauzRes\t"
     << "fGaus2_tauzRes\t"
-    << "fb_tauzSig\t"
-    << "lambdaDssNpr_tauzSig"
+    // << "fb_tauzSig\t"
+    << "lambdaDssNpr_tauzSig\n"
     << "\n";
 
   // Case name on second row
-  tsvFile << caseName << "\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\n";
+  tsvFile << caseName << "\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\n";
 
   // Data rows
   tsvFile << std::setprecision(5);
@@ -524,7 +525,7 @@ void signalExtraction(bool ispO, bool isMC, const char *caseName, const char *me
       << row.fGaus0_tauzRes << " (" << row.fGaus0_tauzRes_err << ")" << "\t"
       << row.fGaus1_tauzRes << " (" << row.fGaus1_tauzRes_err << ")" << "\t"
       << row.fGaus2_tauzRes << " (" << row.fGaus2_tauzRes_err << ")" << "\t"
-      << row.fb_tauzSig << " (" << row.fb_tauzSig_err << ")" << "\t"
+      // << row.fb_tauzSig << " (" << row.fb_tauzSig_err << ")" << "\t"
       << row.lambdaDssNpr_tauzSig << " (" << row.lambdaDssNpr_tauzSig_err << ")"
       << "\n";
   }
@@ -674,9 +675,16 @@ void plotResult(bool ispO, const char *caseName, string axisName, int incMinCent
       // "prompt" N_jpsi can also mean "non-prompt" in case of inserted MC (then it's just equal to the MC signal...)
       if (!isMC) { 
         resVal_pr[iBin] = N_jpsi*(1-fb_jpsi);
-        resErr_pr[iBin] = resVal_pr[iBin]*sqrt(pow((fb_jpsi_err/fb_jpsi),2)+pow((N_jpsi_err/N_jpsi),2)); //correlation needs to be taken into account
         resVal_npr[iBin] = N_jpsi*fb_jpsi;
-        resErr_npr[iBin] = resVal_npr[iBin]*sqrt(pow((fb_jpsi_err/fb_jpsi),2)+pow((N_jpsi_err/N_jpsi),2)); //correlation needs to be taken into account
+        // fb = 0 or N = 0 makes the relative-error ratio NaN/inf and breaks the histogram
+        if (fb_jpsi > 0 && N_jpsi > 0) {
+          resErr_pr[iBin] = resVal_pr[iBin]*sqrt(pow((fb_jpsi_err/fb_jpsi),2)+pow((N_jpsi_err/N_jpsi),2)); //correlation needs to be taken into account
+          resErr_npr[iBin] = resVal_npr[iBin]*sqrt(pow((fb_jpsi_err/fb_jpsi),2)+pow((N_jpsi_err/N_jpsi),2)); //correlation needs to be taken into account
+        }
+        else {
+          resErr_pr[iBin] = 0.;
+          resErr_npr[iBin] = 0.;
+        }
       }
       else { 
         resVal_pr[iBin] = N_jpsi;
@@ -757,24 +765,25 @@ results_pr->GetYaxis()->SetRangeUser(0, maxPr * 1.2);
 results_npr->GetYaxis()->SetRangeUser(0, maxNpr * 1.2);
   //results_fb->Draw();
   
+  auto safe = [](double e){ return std::isfinite(e) ? e : 0.; };
   for (int j = 0; j < nbins; j++) {
     int jBin = results_fb->FindFixBin((binEdges[j] + binEdges[j+1]) / 2.);
     results_fb->SetBinContent(jBin, resVal_fb[j]);
-    results_fb->SetBinError(jBin, resErr_fb[j]);
+    results_fb->SetBinError(jBin, safe(resErr_fb[j]));
     if (isMC && axisName.find("pt") != std::string::npos) {
         double binWidth = binEdges[j+1] - binEdges[j];
         // MC pT: dN/dpT
         results_pr->SetBinContent(jBin, resVal_pr[j] / binWidth);
-        results_pr->SetBinError(jBin, resErr_pr[j] / binWidth);
+        results_pr->SetBinError(jBin, safe(resErr_pr[j] / binWidth));
         results_npr->SetBinContent(jBin, resVal_npr[j] / binWidth);
-        results_npr->SetBinError(jBin, resErr_npr[j] / binWidth);
+        results_npr->SetBinError(jBin, safe(resErr_npr[j] / binWidth));
     }
     else {
         // Data, or MC for variables other than pT: counts
         results_pr->SetBinContent(jBin, resVal_pr[j]);
-        results_pr->SetBinError(jBin, resErr_pr[j]);
+        results_pr->SetBinError(jBin, safe(resErr_pr[j]));
         results_npr->SetBinContent(jBin, resVal_npr[j]);
-        results_npr->SetBinError(jBin, resErr_npr[j]);
+        results_npr->SetBinError(jBin, safe(resErr_npr[j]));
     }
   }
 
@@ -790,7 +799,7 @@ results_npr->GetYaxis()->SetRangeUser(0, maxNpr * 1.2);
 
   TCanvas *cfb = new TCanvas("cfb", "", 800, 800);
   cfb->cd();
-  results_fb->Draw("E1");
+  results_fb->Draw("PE1");
   
   float xText=0.5; float yText=0.5;
   

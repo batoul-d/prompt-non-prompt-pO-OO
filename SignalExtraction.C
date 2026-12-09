@@ -32,6 +32,56 @@
 #include "plotUtils.h"
 
 
+/*
+// Returns the number of problems found. 'expect' entries: name -> "fixed", "free" or "biased:<lo>,<hi>"
+int checkParamState(RooWorkspace* ws, const std::map<std::string, std::string>& expect, const char* label) {
+  int nBad = 0;
+  cout << "\n[CHECK] ===== parameter state: " << label << " =====" << endl;
+  for (const auto& [name, how] : expect) {
+    RooRealVar* var = ws->var(name.c_str());
+    if (!var) { cout << "  [FAIL] " << name << " : NOT IN WORKSPACE" << endl; ++nBad; continue; }
+
+    const double val = var->getVal();
+    const double err = var->getError();
+    std::string status;
+    bool bad = false;
+
+    if (how == "fixed") {
+      if (!var->isConstant()) { status = "expected FIXED but is FLOATING"; bad = true; }
+      else status = "fixed";
+    }
+    else if (how == "free") {
+      if (var->isConstant()) { status = "expected FREE but is CONSTANT"; bad = true; }
+      else status = "free";
+    }
+    else if (how.rfind("biased:", 0) == 0) {
+      // "biased:<lo>,<hi>"
+      const size_t comma = how.find(',');
+      const double lo = std::stod(how.substr(7, comma - 7));
+      const double hi = std::stod(how.substr(comma + 1));
+      if (var->isConstant()) { status = "expected BIASED (floating) but is CONSTANT"; bad = true; }
+      else if (std::abs(var->getMin() - lo) > 1e-9 || std::abs(var->getMax() - hi) > 1e-9) {
+        status = Form("range mismatch: got [%.6g, %.6g], expected [%.6g, %.6g]", var->getMin(), var->getMax(), lo, hi);
+        bad = true;
+      }
+      else status = Form("floating in [%.6g, %.6g]", lo, hi);
+    }
+
+    if (std::isnan(val) || std::isinf(val)) { status += " / VALUE IS NaN or INF"; bad = true; }
+    if (val <= var->getMin() + 1e-12 || val >= var->getMax() - 1e-12) {
+      status += Form(" / AT OR ON BOUNDARY [%.6g, %.6g]", var->getMin(), var->getMax());
+      bad = true; // flag it; not always fatal but a prime HESSE killer
+    }
+
+    cout << Form("  [%s] %-28s = %-14.6g +/- %-10.4g  %s",
+                 bad ? "WARN" : " OK ", name.c_str(), val, err, status.c_str()) << endl;
+    if (bad) ++nBad;
+  }
+  cout << "[CHECK] " << (nBad ? Form("%d problem(s) found", nBad) : string("all good")) << endl;
+  return nBad;
+}
+*/
+
 //___________________________________________________________________________________________________________
 //___________________________________________________________________________________________________________
 map<string, double> SignalExtraction1Fit(map<string, string>& parIni, RooWorkspace* ws, const char *caseName, const char *methodName, string rangeLabel, bool ispO, bool isMC, bool fitMass, bool fitTauz, bool fitNpTauz, bool fitTauzBkg, struct KinCuts cutVector, int idCall) {
@@ -494,7 +544,9 @@ map<string, double> SignalExtraction1Fit(map<string, string>& parIni, RooWorkspa
       cout << "Default tauz range: " << ws->var("tauz")->getMin() << " to " << ws->var("tauz")->getMax() << endl;
       ws->var("tauz")->setRange(tauzMinFitting, tauzMaxFitting);
       // RooFitResult* fitResult_tauz = ws->pdf("tauzSigPDFoneGaussian")->fitTo(*dataToFit, Extended(kFALSE), SumW2Error(kTRUE), RooFit::Save());
-      RooFitResult* fitResult_tauz = ws->pdf("tauzSigPDF")->fitTo(*dataToFit, Extended(kFALSE), SumW2Error(kTRUE), RooFit::Save());
+      // RooFitResult* fitResult_tauz = ws->pdf("tauzSigPDF")->fitTo(*dataToFit, Extended(kFALSE), SumW2Error(kTRUE), RooFit::Save());
+      protectDecayLambdas(ws, ws->pdf("tauzSigPDF"));
+      RooFitResult* fitResult_tauz = robustFitTo(ws->pdf("tauzSigPDF"), dataToFit, false);
 
       // Create the NLL to see what is going on with the minimisation procedure
       // RooAbsReal* nll = ws->pdf("tauzSigPDF")->createNLL(*dataToFit, Extended(kFALSE));
@@ -552,7 +604,9 @@ map<string, double> SignalExtraction1Fit(map<string, string>& parIni, RooWorkspa
       */
       // RooFitResult* fitResult_tauzBkg = ws->pdf("tauzBkgPDF")->fitTo(cleanDataHist, Extended(false), SumW2Error(true), RooFit::Save());
       // ws->var("tauz")->setRange(tauzMinFitting, tauzMaxFitting);
-      RooFitResult* fitResult_tauzBkg = ws->pdf("tauzBkgPDF")->fitTo(*ws->data(bkgDataSet), Extended(false), SumW2Error(true), RooFit::Save());
+      // RooFitResult* fitResult_tauzBkg = ws->pdf("tauzBkgPDF")->fitTo(*ws->data(bkgDataSet), Extended(false), SumW2Error(true), RooFit::Save());
+      protectDecayLambdas(ws, ws->pdf("tauzBkgPDF"));
+      RooFitResult* fitResult_tauzBkg = robustFitTo(ws->pdf("tauzBkgPDF"), ws->data(bkgDataSet), false);
       cout << "[INFO] done with tauz bkg fit" << endl;
       fixParPDF(ws, fitResult_tauzBkg, parIni, ispO, rangeLabel, caseName, 0, 0, 0, 1, 0);
       cout << "[INFO] done with fixing the params for tauz background fit" << endl;
@@ -597,7 +651,8 @@ map<string, double> SignalExtraction1Fit(map<string, string>& parIni, RooWorkspa
     // Fix tauz-resolution parameters from the 1D tauz fit
     // Also get the lambda parameter
     // TODO: actually don't do this when you don't do the 2nd step resolution fit (check if true?)
-    fixParPDF(ws, NULL, parIni, ispO, rangeLabel, caseName, false, true, false, false, false); // changed last argument to 'false' to check biasLambda
+    // TODO + COMMENT: true in the last argument fucks up the fb plot ???
+    fixParPDF(ws, NULL, parIni, ispO, rangeLabel, caseName, false, true, false, false, true); // changed last argument to 'false' to check biasLambda
     // Fix tauz-background parameters from the 1D tauz fit
     /*
     if (!isMC) { 
@@ -623,7 +678,9 @@ map<string, double> SignalExtraction1Fit(map<string, string>& parIni, RooWorkspa
     */
     }
     ws->var("tauz")->setRange(tauzMinFitting, tauzMaxFitting);
-    RooFitResult* fitResult_tauzMass = ws->pdf("totPDF_2D")->fitTo(*ws->data("data"), Extended(kTRUE), SumW2Error(true), RooFit::Save());
+    // RooFitResult* fitResult_tauzMass = ws->pdf("totPDF_2D")->fitTo(*ws->data("data"), Extended(kTRUE), SumW2Error(true), RooFit::Save());
+    protectDecayLambdas(ws, ws->pdf("totPDF_2D"));
+    RooFitResult* fitResult_tauzMass = robustFitTo(ws->pdf("totPDF_2D"), ws->data("data"), true);
     std::cout << "\n[INFO] Parameters AFTER fitting 2D data:" << std::endl;
     for (const auto& par : parIni) {
       if (auto* var = ws->var(par.first.c_str())) { 
