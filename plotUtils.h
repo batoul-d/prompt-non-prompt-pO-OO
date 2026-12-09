@@ -191,7 +191,7 @@ TLatex *varLatex (RooWorkspace *ws, map<string, string> parIni, double chi2ndf, 
     else if (!fitMass && fitTauz) {
       if (fitTauzRes) {
         // if (!(it->first.find("_tauzRes") != std::string::npos || it->first.find("_tauzSig")!=std::string::npos) || it->first == "xMaxRes") continue;
-        if (!(it->first.find("_tauzRes") != std::string::npos || it->first.find("_tauzSig")!=std::string::npos)) continue;
+        if (!(it->first.find("_tauzRes") != std::string::npos || it->first.find("_tauzSig")!=std::string::npos || it->first == "b_jpsi_tauzMass")) continue;
       }
       else if(fitTauzBkg) {
 	if (!(it->first.find("_tauzBkg")!=std::string::npos)) continue; 
