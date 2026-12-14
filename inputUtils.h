@@ -28,6 +28,15 @@
 #include "RooDataSet.h"
 #include "RooWorkspace.h"
 #include "RooCBShape.h"
+
+// ---------------------------------------------------------------------------------------------
+// tau_z units. The derived tables store fTauz in ns. The whole analysis (dataset, fits, plots,
+// input files) uses mm: tau_z [mm] = c * tau_z [ns], with c = 299.792458 mm/ns.
+// The conversion is done once, when the dataset is filled (createDataset).
+// ---------------------------------------------------------------------------------------------
+const double kTauzNsToMm = 299.792458;              // speed of light in mm/ns
+const double kTauzDatasetMax = 0.07 * kTauzNsToMm;  // dataset booked in +-20.99 mm (was +-0.07 ns)
+const double kTauzQAMax = 0.02 * kTauzNsToMm;       // QA histograms +-5.996 mm (was +-0.02 ns)
 #include "RooAddPdf.h"
 #include "RooChebychev.h"
 #include "RooGaussian.h"
@@ -208,7 +217,7 @@ void createPtBinHistograms(
       );
 
       histograms[i].matching.tauz[category] = new TH1D(
-        Form("hMatchingTauz_%s_%d", label.Data(), category), "", 100, -0.02, 0.02
+        Form("hMatchingTauz_%s_%d", label.Data(), category), "", 100, -kTauzQAMax, kTauzQAMax
       );
 
       histograms[i].vertex.mass[category] = new TH1D(
@@ -216,7 +225,7 @@ void createPtBinHistograms(
       );
 
       histograms[i].vertex.tauz[category] = new TH1D(
-        Form("hVertexTauz_%s_%d", label.Data(), category), "", 100, -0.02, 0.02
+        Form("hVertexTauz_%s_%d", label.Data(), category), "", 100, -kTauzQAMax, kTauzQAMax
       );
     }
   }
@@ -257,7 +266,7 @@ void savePtBinHistograms(
     drawAssociationPlot(
       h.matching.tauz,
       Form("MFT-MCH matching, %s", suffix.Data()),
-      "#tau_{z} [cm]",
+      "#tau_{z} [mm]",
       Form("%s/tauz_matching_%s.pdf", outputDir.Data(), suffix.Data()),
       cutDescription
     );
@@ -273,7 +282,7 @@ void savePtBinHistograms(
     drawAssociationPlot(
       h.vertex.tauz,
       Form("Vertex association, %s", suffix.Data()),
-      "#tau_{z} [cm]",
+      "#tau_{z} [mm]",
       Form("%s/tauz_vertexAssoc_%s.pdf", outputDir.Data(), suffix.Data()),
       cutDescription
     );
@@ -354,7 +363,7 @@ std::array<RooDataSet*, 4> createDataset(bool ispO, bool isMC, const char *metho
   RooRealVar* pt = new RooRealVar("pt", "p_{T, #mu^{+}#mu^{-}}", 0, 20, "GeV/c");
   RooRealVar* y = new RooRealVar("y", "y_{#mu^{+}#mu^{-}}", -5, -2);
   RooRealVar* sign = new RooRealVar("sign", "dimuon sign", -3, 3);
-  RooRealVar* tauz = new RooRealVar("tauz", "#tau_{z,#mu^{+}#mu^{-}}", -0.07, 0.07);
+  RooRealVar* tauz = new RooRealVar("tauz", "#tau_{z,#mu^{+}#mu^{-}}", -kTauzDatasetMax, kTauzDatasetMax, "mm");
   RooRealVar* chi2_1 = new RooRealVar("chi2_1", "#chi^{2}_{1, #mu^{+}#mu^{-}}", 0, 1000);
   RooRealVar* chi2_2 = new RooRealVar("chi2_2", "#chi^{2}_{2, #mu^{+}#mu^{-}}", 0, 1000);
 
@@ -417,7 +426,7 @@ std::array<RooDataSet*, 4> createDataset(bool ispO, bool isMC, const char *metho
       jointTrueTauz[i] = new TH1D(
         Form("hJointTrueTauz_%s", label.Data()),
         "",
-        100, -0.02, 0.02
+        100, -kTauzQAMax, kTauzQAMax
       );
     }
   }
@@ -435,6 +444,7 @@ std::array<RooDataSet*, 4> createDataset(bool ispO, bool isMC, const char *metho
     }
 
     fChain->GetEntry(nEv);
+    fTauz *= kTauzNsToMm; // ns -> mm. Everything below (cuts, QA histograms, dataset) uses mm.
 
     double mt = TMath::Sqrt(
       fMass * fMass + fPt * fPt * TMath::CosH(fEta) * TMath::CosH(fEta)
@@ -447,7 +457,7 @@ std::array<RooDataSet*, 4> createDataset(bool ispO, bool isMC, const char *metho
 
     // Common event selection.
     if (fMass < 2.0 || fMass > 4.5) continue;
-    if (fTauz < -0.07 || fTauz > 0.07) continue;
+    if (fTauz < -kTauzDatasetMax || fTauz > kTauzDatasetMax) continue;
     if (fEta1 < -3.6 || fEta1 > -2.5) continue;
     if (fEta2 < -3.6 || fEta2 > -2.5) continue;
     if (fIsAmbig1 || fIsAmbig2) continue;
@@ -676,7 +686,7 @@ std::array<RooDataSet*, 4> createDataset(bool ispO, bool isMC, const char *metho
       drawJointTruePlot(
         jointTrueTauz[i],
         Form("True matching and association, %s", suffix.Data()),
-        "#tau_{z} [cm]",
+        "#tau_{z} [mm]",
         Form("%s/tauz_trueMatching_trueAssociation_%s.pdf",
              outputDir.Data(), suffix.Data())
       );

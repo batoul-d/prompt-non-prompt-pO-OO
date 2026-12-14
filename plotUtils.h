@@ -53,9 +53,11 @@ string varFancyLabel(string varLabel="") {
   fancyLabels["mean0_tauzRes"] = "#tau_{z0;0}";
   fancyLabels["mean1_tauzRes"] = "#tau_{z0;1}";
   fancyLabels["mean2_tauzRes"] = "#tau_{z0;2}";
+  fancyLabels["mean3_tauzRes"] = "#tau_{z0;3}";
   fancyLabels["free_mean0_tauzRes"] = "#tau_{z0;0}";
   fancyLabels["free_mean1_tauzRes"] = "#tau_{z0;1}";
   fancyLabels["free_mean2_tauzRes"] = "#tau_{z0;2}";
+  fancyLabels["free_mean3_tauzRes"] = "#tau_{z0;3}";
   fancyLabels["sigma0_tauzRes"] = "#sigma_{0}^{#tau_{z}}";
   fancyLabels["sigma1_tauzRes"] = "#sigma_{1}^{#tau_{z}}";
   fancyLabels["sigma2_tauzRes"] = "#sigma_{2}^{#tau_{z}}";
@@ -180,6 +182,8 @@ TLatex *varLatex (RooWorkspace *ws, map<string, string> parIni, double chi2ndf, 
     // TODO: sometimes it might be useful to display them... comment this line below
     if (it->first.rfind("free_", 0) == 0) continue;
     if (it->first.find("fit")!=std::string::npos || it->first.find("model")!=std::string::npos) continue;
+    // With variable means (Gauss3VarMeans/Gauss4VarMeans) the common mean_tauzRes is not used by the model
+    if (it->first == "mean_tauzRes" && varMeansTauzRes(parIni)) continue;
     // if (ws->var(it->first.c_str())->isConstant()) continue;
     if (fitMass && fitTauz) {
       if (!(it->first.find("_tauzMass")!=std::string::npos || it->first.find("_tauzSig")!=std::string::npos)) // include the lambda for the tauz nonprompt
@@ -200,13 +204,18 @@ TLatex *varLatex (RooWorkspace *ws, map<string, string> parIni, double chi2ndf, 
       else if (!(it->first.find("_tauzSig")!=std::string::npos)) continue; 
     }
     if (it->first.find("si2s")!=std::string::npos) continue;
-    // if (ws->var(it->first.c_str())->getError()==0 && it->first != "xMaxRes" && it->first != "mean_tauzRes") continue;
+    if (ws->var(it->first.c_str())->getError()==0 && it->first != "xMaxRes" && it->first != "mean_tauzRes") continue;
     cout << "[INFO] writing variable " << it->first.c_str() << " = ";
     cout << ws->var(it->first.c_str())->getValV();
     cout << " err = "<<ws->var(it->first.c_str())->getError() << endl;
     
-    if (it->first == "xMaxRes") {textVar->DrawLatex(xText, yText, Form("%s = %g", varFancyLabel(it->first.c_str()).c_str(), ws->var(it->first.c_str())->getValV())); }
-    else { textVar->DrawLatex(xText, yText, Form("%s = %g #pm %g", varFancyLabel(it->first.c_str()).c_str(), ws->var(it->first.c_str())->getValV(), ws->var(it->first.c_str())->getError())); }
+    // tau_z lengths (resolution means/widths, decay lengths, xMaxRes) are in mm
+    std::string baseName = it->first.rfind("free_", 0) == 0 ? it->first.substr(5) : it->first;
+    bool isTauzLength = baseName == "xMaxRes" || baseName.rfind("lambda", 0) == 0 ||
+                        ((baseName.rfind("mean", 0) == 0 || baseName.rfind("sigma", 0) == 0) && baseName.find("_tauzRes") != std::string::npos);
+    const char* unit = isTauzLength ? " mm" : "";
+    if (it->first == "xMaxRes") {textVar->DrawLatex(xText, yText, Form("%s = %g%s", varFancyLabel(it->first.c_str()).c_str(), ws->var(it->first.c_str())->getValV(), unit)); }
+    else { textVar->DrawLatex(xText, yText, Form("%s = %g #pm %g%s", varFancyLabel(it->first.c_str()).c_str(), ws->var(it->first.c_str())->getValV(), ws->var(it->first.c_str())->getError(), unit)); }
     yText = yText-0.04;
   }
   return textVar;

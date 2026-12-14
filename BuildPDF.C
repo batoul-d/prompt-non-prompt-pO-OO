@@ -47,6 +47,35 @@ void buildPDF_tauzTrue(RooWorkspace* ws, map<string, string> parIni);
 void buildPDF_2D(RooWorkspace* ws, bool isMC);
 void setDefaultParameters(map<string, string>& parIni, double nEntriesDS);
 
+// ---------------------------------------------------------------------------------------------
+// Multi-Gaussian tauz resolution models:
+//   Gauss2, Gauss3, Gauss4                 -> all Gaussians share mean_tauzRes (fixed to xMaxRes)
+//   Gauss3VarMeans, Gauss4VarMeans         -> Gaussian i has its own mean<i>_tauzRes (floating)
+// ---------------------------------------------------------------------------------------------
+int nGaussTauzRes(map<string, string>& parIni) {
+  const string& m = parIni["model_tauzRes"];
+  if (m == "Gauss2") return 2;
+  if (m == "Gauss3" || m == "Gauss3VarMeans") return 3;
+  if (m == "Gauss4" || m == "Gauss4VarMeans") return 4;
+  return 0; // CB, extCB
+}
+bool varMeansTauzRes(map<string, string>& parIni) {
+  const string& m = parIni["model_tauzRes"];
+  return m.size() > 8 && m.compare(m.size() - 8, 8, "VarMeans") == 0;
+}
+// Resolution fit, 1st step: the common mean is fixed to the peak position xMaxRes. With variable means
+// every mean<i>_tauzRes starts at xMaxRes (clipped to its config range) and floats within that range.
+void initVarMeansTauzRes(RooWorkspace* ws, map<string, string>& parIni, double xMaxRes) {
+  if (!varMeansTauzRes(parIni)) return;
+  for (int i = 0; i < nGaussTauzRes(parIni); i++) {
+    RooRealVar* m = ws->var(Form("mean%d_tauzRes", i));
+    if (!m) { cout << "[ERROR] mean" << i << "_tauzRes not found in workspace" << endl; continue; }
+    m->setVal(std::min(std::max(xMaxRes, m->getMin()), m->getMax()));
+    m->setConstant(kFALSE);
+    cout << "[INFO] " << m->GetName() << " start = " << m->getVal() << ", range = [" << m->getMin() << ", " << m->getMax() << "]" << endl;
+  }
+}
+
 void BuildPDF(RooWorkspace* ws, map<string, string>& parIni, bool isMC, bool fitMass, bool fitTauz) {
   setDefaultParameters(parIni, ws->data("data")->numEntries());
 
@@ -71,7 +100,7 @@ void BuildPDF(RooWorkspace* ws, map<string, string>& parIni, bool isMC, bool fit
 
     ws->import(*var);
   }
-  
+
   if (fitMass) buildPDF_mass(ws, parIni, isMC);
   if (fitTauz) {
     buildPDF_tauzRes(ws, parIni);
@@ -216,6 +245,24 @@ void buildPDF_tauzRes(RooWorkspace* ws, map<string, string> parIni){
 
   ws->factory("RooAddModel::tauzResModel({gauss0, gauss1, gauss2, gauss3}, {fGaus0_tauzRes, fGaus1_tauzRes, fGaus2_tauzRes})");
   }
+  else if (parIni["model_tauzRes"] == "Gauss4VarMeans") {
+    ws->factory("Gaussian::gauss0_tauzRes(tauz, mean0_tauzRes, sigma0_tauzRes)");
+    ws->factory("Gaussian::gauss1_tauzRes(tauz, mean1_tauzRes, sigma1_tauzRes)");
+    ws->factory("Gaussian::gauss2_tauzRes(tauz, mean2_tauzRes, sigma2_tauzRes)");
+    ws->factory("Gaussian::gauss3_tauzRes(tauz, mean3_tauzRes, sigma3_tauzRes)");
+    ws->factory("expr::fGaus1m012_tauzRes('1 - (fGaus0_tauzRes + fGaus1_tauzRes + fGaus2_tauzRes)', {fGaus0_tauzRes, fGaus1_tauzRes, fGaus2_tauzRes})");
+    ws->factory("SUM::tauzResPDF(fGaus0_tauzRes*gauss0_tauzRes, fGaus1_tauzRes*gauss1_tauzRes, fGaus2_tauzRes*gauss2_tauzRes, fGaus1m012_tauzRes*gauss3_tauzRes)");
+
+    ws->factory("RooGaussModel::gauss0(tauz, mean0_tauzRes, sigma0_tauzRes)");
+    ws->factory("RooGaussModel::gauss1(tauz, mean1_tauzRes, sigma1_tauzRes)");
+    ws->factory("RooGaussModel::gauss2(tauz, mean2_tauzRes, sigma2_tauzRes)");
+    ws->factory("RooGaussModel::gauss3(tauz, mean3_tauzRes, sigma3_tauzRes)");
+
+    ws->factory("RooAddModel::tauzResModel({gauss0, gauss1, gauss2, gauss3}, {fGaus0_tauzRes, fGaus1_tauzRes, fGaus2_tauzRes})");
+  }
+  else {
+    cout << "[ERROR] Unknown model_tauzRes = " << parIni["model_tauzRes"] << endl;
+  }
 }
 void buildPDF_tauzBkg(RooWorkspace* ws, map<string, string> parIni) {
   if (parIni["modelNpr_tauzBkg"] == "TripleDecay") {
@@ -248,12 +295,13 @@ void buildPDF_tauzSig(RooWorkspace* ws, map<string, string> parIni) {
     ws->factory("Decay::tauzNprGaus0(tauz, lambdaDssNpr_tauzSig, gauss0, RooDecay::SingleSided)");
     ws->factory("Decay::tauzNprGaus1(tauz, lambdaDssNpr_tauzSig, gauss1, RooDecay::SingleSided)");
     ws->factory("Decay::tauzNprGaus2(tauz, lambdaDssNpr_tauzSig, gauss2, RooDecay::SingleSided)");
-    if (parIni["model_tauzRes"] == "Gauss4") { ws->factory("Decay::tauzNprGaus3(tauz, lambdaDssNpr_tauzSig, gauss3, RooDecay::SingleSided)"); }
+    const bool fourGauss = (nGaussTauzRes(parIni) == 4); // Gauss4 or Gauss4VarMeans
+    if (fourGauss) { ws->factory("Decay::tauzNprGaus3(tauz, lambdaDssNpr_tauzSig, gauss3, RooDecay::SingleSided)"); }
 
     // non-prompt
     // TODO: to be validated still !!!
     // ws->factory("SUM::tauzNprSigPDF(fGaus0_tauzRes*tauzNprGaus0, fGaus1_tauzRes*tauzNprGaus1, tauzNprGaus2)");
-    if (parIni["model_tauzRes"] == "Gauss4") { ws->factory("SUM::tauzNprSigPDF(fGaus0_tauzRes*tauzNprGaus0, fGaus1_tauzRes*tauzNprGaus1, fGaus2_tauzRes*tauzNprGaus2, fGaus1m012_tauzRes*tauzNprGaus3)"); }
+    if (fourGauss) { ws->factory("SUM::tauzNprSigPDF(fGaus0_tauzRes*tauzNprGaus0, fGaus1_tauzRes*tauzNprGaus1, fGaus2_tauzRes*tauzNprGaus2, fGaus1m012_tauzRes*tauzNprGaus3)"); }
     else { ws->factory("SUM::tauzNprSigPDF(fGaus0_tauzRes*tauzNprGaus0, fGaus1_tauzRes*tauzNprGaus1, tauzNprGaus2)"); }
 
     // resolution Gaussians: different approach
@@ -348,38 +396,58 @@ void setDefaultParameters(map<string, string>& parIni, double nEntriesDS) {
     varMap["C_mass"] = {0.5, -1.0, 10.0};
   }
 
+  // All tau_z lengths below (means, widths, decay lengths) are in mm (= c * old ns values, c = 299.792458 mm/ns)
   // TODO: uncomment these blocks after 2nd step fits are validated!!!
-  varMap["xMaxRes"] = {0, -0.0002, 0.0002};
-  varMap["mean_tauzRes"] = {0, -0.0002, 0.0002};
-  // varMap["mean_tauzRes"] = {0, -0.0002, 0.008}; // upper bound only relevant for MC (0.008 is good choice)
+  varMap["xMaxRes"] = {0, -0.05996, 0.05996};
+  varMap["mean_tauzRes"] = {0, -0.05996, 0.05996};
+  // varMap["mean_tauzRes"] = {0, -0.05996, 2.3983}; // upper bound only relevant for MC (2.4 mm is good choice)
   if (parIni["model_tauzRes"] == "extCB" || parIni["model_tauzRes"] == "CB") {
-    varMap["sigma_tauzRes"] = {0.00045, 0.0002, 0.0010};
+    varMap["sigma_tauzRes"] = {0.13491, 0.05996, 0.29979};
     varMap["alpha_tauzRes"] = {1, 0., 3};
     varMap["n_tauzRes"] = {1.5, 0., 10};
   }
-  if (parIni["model_tauzRes"] == "Gauss2" || parIni["model_tauzRes"] == "Gauss3" || parIni["model_tauzRes"] == "Gauss4") {
-    varMap["sigma0_tauzRes"] = {0.00045, 0.0002, 0.0010};
-    varMap["sigma1_tauzRes"] = {0.00045, 0.0002, 0.0010};
+  const int nGauss = nGaussTauzRes(parIni);
+  if (nGauss >= 2) {
+    varMap["sigma0_tauzRes"] = {0.13491, 0.05996, 0.29979};
+    varMap["sigma1_tauzRes"] = {0.13491, 0.05996, 0.29979};
     varMap["fGaus0_tauzRes"] = {0.7, 0.4, 1};
   }
-  if (parIni["model_tauzRes"] == "Gauss3" || parIni["model_tauzRes"] == "Gauss4") {
-    varMap["sigma2_tauzRes"] = {0.00045, 0.0002, 0.0010};
+  if (nGauss >= 3) {
+    varMap["sigma2_tauzRes"] = {0.13491, 0.05996, 0.29979};
     varMap["fGaus1_tauzRes"] = {0.2, 0, 0.4};
   }
-  if (parIni["model_tauzRes"] == "Gauss4") {
-    varMap["sigma3_tauzRes"] = {0.00045, 0.0002, 0.0030};
+  if (nGauss >= 4) {
+    varMap["sigma3_tauzRes"] = {0.13491, 0.05996, 0.89938};
     varMap["fGaus2_tauzRes"] = {0.05, 0, 1};
+  }
+  // Variable means (Gauss3VarMeans / Gauss4VarMeans). The start value is replaced by xMaxRes before
+  // the resolution fit; the ranges are kept. The wider Gaussians get a wider range for their mean.
+  if (varMeansTauzRes(parIni)) {
+    const double meanHalfRange[4] = {0.05996, 0.14990, 0.29979, 0.59958}; // mm (0.0002/0.0005/0.001/0.002 ns)
+    for (int i = 0; i < nGauss; i++) {
+      varMap[Form("mean%d_tauzRes", i)] = {0, -meanHalfRange[i], meanHalfRange[i]};
+    }
   }
 
   // varMap["fb_tauzSig"] = {0.1, 0.1, 0.6};
-  varMap["lambdaDssNpr_tauzSig"] = {0.0014, 0.0001, 0.0050};
+  varMap["lambdaDssNpr_tauzSig"] = {0.41971, 0.029979, 1.4990};
   
-  varMap["fDfssNpr_tauzBkg"] = {0.8, 0.2, 0.9};
-  varMap["fDNpr_tauzBkg"] = {0.9, 0.2, 0.95};
-  varMap["fb_tauzBkg"] = {0.8, 0., 1.};
-  varMap["lambdaDssNpr_tauzBkg"] = {0.055, 0.0001, 0.08};
-  varMap["lambdaDfNpr_tauzBkg"] = {0.030, 0.00001, 0.08};
-  varMap["lambdaDdsNpr_tauzBkg"] = {0.045, 0.0001, 0.08};
+  // tauz background (TripleDecay). Same for every pT bin for now.
+  // Old limits: fractions stuck at 0.2/0.9 and lambdas stuck at 0.08 ns = 24 mm (OO, Dec 2026).
+  //  - The fractions are physical in [0, 1]; the old [0.2, 0.9(5)] walls were hit.
+  //  - The old lambda starts (9-16.5 mm) are longer than the +-6 mm fit window: the exponential
+  //    is flat there, the gradient vanishes and MIGRAD drifts to the 24 mm wall. The data tails fall with
+  //    ~1.5-3 mm and the core with ~0.3 mm, so start there.
+  //  - Upper limit 9 mm (1.5x the window half-width): beyond that the component is flat anyway.
+  //  - The double-sided decay describes the narrow core, the single-sided/flipped ones the longer tails.
+  //    Giving them different ranges stops them from swapping roles between bins.
+  //  - Lower limits are raised further by protectDecayLambdas() if the resolution is wide.
+  varMap["fDfssNpr_tauzBkg"] = {0.5, 0., 1.};
+  varMap["fDNpr_tauzBkg"] = {0.5, 0., 1.};
+  varMap["fb_tauzBkg"] = {0.5, 0., 1.};
+  varMap["lambdaDssNpr_tauzBkg"] = {1.4990, 0.29979, 8.9938};
+  varMap["lambdaDfNpr_tauzBkg"] = {1.4990, 0.29979, 8.9938};
+  varMap["lambdaDdsNpr_tauzBkg"] = {0.35975, 0.089938, 1.4990};
   
   for (auto it = varMap.begin(); it != varMap.end(); ++it) {
     cout << "[INFO] adding the input file parameters for " << it->first << endl;
@@ -451,47 +519,21 @@ void fixParPDF(RooWorkspace* ws, RooFitResult* fitResult, map<string, string> &p
       fixedPars.push_back("n_tauzRes");
     }
 
-    else if (parIni["model_tauzRes"] == "Gauss2" || parIni["model_tauzRes"] == "Gauss3" || parIni["model_tauzRes"] == "Gauss4") {
-      if (!fromNpTauzResPDF) {
-        fixedPars.push_back("mean_tauzRes");
-        fixedPars.push_back("sigma0_tauzRes");
-        fixedPars.push_back("sigma1_tauzRes");
-        fixedPars.push_back("fGaus0_tauzRes");
+    // Gauss2, Gauss3, Gauss4, Gauss3VarMeans, Gauss4VarMeans
+    else if (nGaussTauzRes(parIni) > 0) {
+      const int nGauss = nGaussTauzRes(parIni);
+      // Means are always fixed after the 1st step (also in the 2nd step, as for the common mean).
+      // biasedPars.push_back("mean_tauzRes"); // why does this not work when mean_tauzRes is constant ?
+      if (varMeansTauzRes(parIni)) { for (int i = 0; i < nGauss; i++) fixedPars.push_back(Form("mean%d_tauzRes", i)); }
+      else { fixedPars.push_back("mean_tauzRes"); }
+      // Widths and fractions: fixed for the 2D fit, biased for the 2nd (non-prompt) step
+      std::vector<std::string> shapePars;
+      for (int i = 0; i < nGauss; i++) shapePars.push_back(Form("sigma%d_tauzRes", i));
+      for (int i = 0; i < nGauss - 1; i++) shapePars.push_back(Form("fGaus%d_tauzRes", i));
+      for (const auto& p : shapePars) {
+        if (!fromNpTauzResPDF) fixedPars.push_back(p);
+        else biasedPars.push_back(p);
       }
-      else {
-        fixedPars.push_back("mean_tauzRes");
-        // biasedPars.push_back("mean_tauzRes"); // why does this not work when mean_tauzRes is constant ?
-        biasedPars.push_back("sigma0_tauzRes");
-        biasedPars.push_back("sigma1_tauzRes");
-        biasedPars.push_back("fGaus0_tauzRes");
-      }
-      if (parIni["model_tauzRes"] == "Gauss3" || parIni["model_tauzRes"] == "Gauss4") {
-        if (!fromNpTauzResPDF) {
-          fixedPars.push_back("sigma2_tauzRes");
-          fixedPars.push_back("fGaus1_tauzRes");
-        }
-        else {
-          biasedPars.push_back("sigma2_tauzRes");
-          biasedPars.push_back("fGaus1_tauzRes");
-        }
-      }
-      if (parIni["model_tauzRes"] == "Gauss4") {
-        if (!fromNpTauzResPDF) {
-          fixedPars.push_back("sigma3_tauzRes");
-          fixedPars.push_back("fGaus2_tauzRes");
-        }
-        else {
-          biasedPars.push_back("sigma3_tauzRes");
-          biasedPars.push_back("fGaus2_tauzRes");
-        }
-      }
-    }
-    else if (parIni["model_tauzRes"] == "Gauss3VarMeans") {
-      fixedPars.push_back("mean0_tauzRes");
-      fixedPars.push_back("mean1_tauzRes");
-      fixedPars.push_back("mean2_tauzRes");
-      fixedPars.push_back("sigma2_tauzRes");
-      fixedPars.push_back("fGaus1_tauzRes");
     }
 
   for (const auto& par : fixedPars) {
@@ -676,7 +718,7 @@ void fixParPDF(RooWorkspace* ws, RooFitResult* fitResult, map<string, string> &p
 //
 // The analytic convolution of exp(-|t|/tau) with a Gaussian of width sigma contains the factor
 //   exp( sigma^2/(2 tau^2) + |t|/tau ) * erfc(...)
-// When tau << sigma (e.g. sigma2_tauzRes ~ 0.009 ns and a decay length that MIGRAD pushes to ~1e-4 ns)
+// When tau << sigma (e.g. sigma2_tauzRes ~ 2.7 mm and a decay length that MIGRAD pushes to ~0.03 mm)
 // the exponential overflows to inf, the erfc underflows to 0 and the product is NaN. This is the
 // "RooGaussModel::analyticalIntegral(...) got nan during case 3" error in the tauz background fit,
 // and every such step forces MIGRAD to back out, leaving broken covariance matrices.
@@ -755,7 +797,29 @@ RooFitResult* runFitPass(RooAbsPdf* pdf, RooAbsData* data, bool extended, const 
                     RooFit::PrintEvalErrors(3));
 }
 
-RooFitResult* robustFitTo(RooAbsPdf* pdf, RooAbsData* data, bool extended, const char* rangeName = nullptr) {
+// Reduce `data` to the current range of every observable of `pdf`. Changing a RooRealVar's range does
+// not remove entries already stored outside it (tauz is booked in +-20.99 mm, the fits use +-5.996 mm).
+// Those entries still enter the likelihood while the pdf is normalised on the narrower range, which
+// pulls the decay lengths to their upper walls and makes the model overshoot the edges of the window.
+RooAbsData* reduceToFitRange(RooAbsPdf* pdf, RooAbsData* data) {
+  std::unique_ptr<RooArgSet> obs{pdf->getObservables(*data)};
+  std::string cut;
+  for (RooAbsArg* arg : *obs) {
+    RooRealVar* x = dynamic_cast<RooRealVar*>(arg);
+    if (!x) continue;
+    if (!cut.empty()) cut += " && ";
+    cut += Form("%s >= %.10g && %s <= %.10g", x->GetName(), x->getMin(), x->GetName(), x->getMax());
+  }
+  if (cut.empty()) return nullptr;
+  RooAbsData* reduced = data->reduce(RooFit::Cut(cut.c_str()));
+  cout << "[INFO] reduceToFitRange(" << data->GetName() << "): " << cut << " -> " << reduced->numEntries() << " / "
+       << data->numEntries() << " entries, sum of weights " << reduced->sumEntries() << " / " << data->sumEntries() << endl;
+  return reduced;
+}
+
+RooFitResult* robustFitTo(RooAbsPdf* pdf, RooAbsData* dataIn, bool extended, const char* rangeName = nullptr) {
+  std::unique_ptr<RooAbsData> reduced{rangeName ? nullptr : reduceToFitRange(pdf, dataIn)};
+  RooAbsData* data = reduced ? reduced.get() : dataIn;
   RooFitResult* result = runFitPass(pdf, data, extended, rangeName, 1);
   if (!fitFailed(result)) return result;
 

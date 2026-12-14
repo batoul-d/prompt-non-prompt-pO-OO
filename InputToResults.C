@@ -132,6 +132,13 @@ void signalExtraction(bool ispO, bool isMC, const char *caseName, const char *me
       fileIsGood = true;
       cout << "the DS file is good" << endl;
       data = (RooDataSet*) dsInputFile->Get("data");
+      // tau_z is stored in mm since Dec 2026 (it used to be ns, booked in +-0.07). An older cached
+      // dataset would silently mix units with the mm input files, so rebuild it instead.
+      RooRealVar* tauzDS = data ? dynamic_cast<RooRealVar*>(data->get()->find("tauz")) : nullptr;
+      if (!data || !tauzDS || tauzDS->getMax() < 1.) {
+        cout << "[WARNING] " << dsFileName << " has tau_z in ns (or no tau_z) -> remaking the dataset in mm" << endl;
+        fileIsGood = false;
+      }
       if (doSideBands) {
         peak = (RooDataSet*) dsInputFile->Get("peak");
         lowerSideBand = (RooDataSet*) dsInputFile->Get("lowerSideBand");
@@ -188,6 +195,8 @@ void signalExtraction(bool ispO, bool isMC, const char *caseName, const char *me
       double sigma_mass_err;
       double mean_tauzRes;
       double mean_tauzRes_err;
+      double meanN_tauzRes[4];     // mean0..3_tauzRes (Gauss3VarMeans / Gauss4VarMeans), NaN otherwise
+      double meanN_tauzRes_err[4];
       double sigma0_tauzRes;
       double sigma0_tauzRes_err;
       double sigma1_tauzRes;
@@ -274,9 +283,22 @@ void signalExtraction(bool ispO, bool isMC, const char *caseName, const char *me
         string sPlotFileName = Form("output/output_fitMass_%s_%s.root", ispO?"pO":"OO", caseName);
         TFile* sPlotFile = TFile::Open(sPlotFileName.c_str());
         RooDataSet* sPlotDs = (RooDataSet*) sPlotFile->Get(Form("sPlotDS_%s", rangeLabel.c_str()));
+        // The sPlot dataset comes from an earlier mass fit. If that was run before the ns -> mm change,
+        // its tau_z is still in ns and every tau_z fit would be meaningless: stop here.
+        RooRealVar* tauzSP = sPlotDs ? dynamic_cast<RooRealVar*>(sPlotDs->get()->find("tauz")) : nullptr;
+        if (!tauzSP || tauzSP->getMax() < 1.) {
+          cout << "[ERROR] " << sPlotFileName << " has tau_z in ns (old mass fit). Rerun the mass fit (FIT_MASS_1D=true) first." << endl;
+          return;
+        }
         sPlotDs = (RooDataSet*) sPlotDs->reduce(Form("%s", dsCuts.c_str()));
-        RooDataSet* sPlotDsS = (RooDataSet*) sPlotDs->reduce("fJpsi_mass_sw > 0 && fJpsi_mass_sw < 50");
-        RooDataSet* sPlotDsB = (RooDataSet*) sPlotDs->reduce("fBkg_mass_sw > 0 && fBkg_mass_sw < 50");
+        // Keep the negative sWeights (sPlot only subtracts the other species if all weights are used).
+        // With w > 0 only, the signal sample sums to 1.3-1.7x N_J/psi (the excess is background, largest
+        // at low pT); this widens the "prompt" resolution and biases fb. Set to false for the old behaviour.
+        const bool keepNegativeSWeights = true;
+        const char* sigCut = keepNegativeSWeights ? "fJpsi_mass_sw > -50 && fJpsi_mass_sw < 50" : "fJpsi_mass_sw > 0 && fJpsi_mass_sw < 50";
+        const char* bkgCut = keepNegativeSWeights ? "fBkg_mass_sw > -50 && fBkg_mass_sw < 50" : "fBkg_mass_sw > 0 && fBkg_mass_sw < 50";
+        RooDataSet* sPlotDsS = (RooDataSet*) sPlotDs->reduce(sigCut);
+        RooDataSet* sPlotDsB = (RooDataSet*) sPlotDs->reduce(bkgCut);
         cout << "[INFO] found and reduced the sPlot "<< endl;
         
         const RooArgSet* varSet = sPlotDs->get();
@@ -284,6 +306,8 @@ void signalExtraction(bool ispO, bool isMC, const char *caseName, const char *me
         RooDataSet* sPlotDsBkg = new RooDataSet("sPlotDsBkg", "Background-weighted dataset", sPlotDsB, *varSet, 0, "fBkg_mass_sw");
         cout << "[DEBUG] sPlotDsSig entries = " << sPlotDsSig->numEntries() << endl;
         cout << "[DEBUG] sPlotDsSig sumEntries = " << sPlotDsSig->sumEntries() << endl;
+        cout << "[DEBUG] sPlotDsBkg entries = " << sPlotDsBkg->numEntries() << endl;
+        cout << "[DEBUG] sPlotDsBkg sumEntries = " << sPlotDsBkg->sumEntries() << endl;
         ws->import(*sPlotDsSig);
         ws->import(*sPlotDsBkg);
       }
@@ -386,6 +410,10 @@ void signalExtraction(bool ispO, bool isMC, const char *caseName, const char *me
     summaryRow.sigma_mass_err = getResult("sigma_mass_err");
     summaryRow.mean_tauzRes = getResult("mean_tauzRes");
     summaryRow.mean_tauzRes_err = getResult("mean_tauzRes_err");
+    for (int iG = 0; iG < 4; iG++) {
+      summaryRow.meanN_tauzRes[iG] = getResult(Form("mean%d_tauzRes", iG));
+      summaryRow.meanN_tauzRes_err[iG] = getResult(Form("mean%d_tauzRes_err", iG));
+    }
     summaryRow.sigma0_tauzRes = getResult("sigma0_tauzRes");
     summaryRow.sigma0_tauzRes_err = getResult("sigma0_tauzRes_err");
     summaryRow.sigma1_tauzRes = getResult("sigma1_tauzRes");
@@ -482,11 +510,15 @@ void signalExtraction(bool ispO, bool isMC, const char *caseName, const char *me
     << "c3_mass\t"
     << "Jpsi_mass (GeV/c2)\t"
     << "Jpsi_sigma (GeV/c2)\t"
-    << "mean_tauzRes (ns)\t"
-    << "sigma0_tauzRes (ns)\t"
-    << "sigma1_tauzRes (ns)\t"
-    << "sigma2_tauzRes (ns)\t"
-    << "sigma3_tauzRes (ns)\t"
+    << "mean_tauzRes (mm)\t"
+    << "mean0_tauzRes (mm)\t"
+    << "mean1_tauzRes (mm)\t"
+    << "mean2_tauzRes (mm)\t"
+    << "mean3_tauzRes (mm)\t"
+    << "sigma0_tauzRes (mm)\t"
+    << "sigma1_tauzRes (mm)\t"
+    << "sigma2_tauzRes (mm)\t"
+    << "sigma3_tauzRes (mm)\t"
     << "fGaus0_tauzRes\t"
     << "fGaus1_tauzRes\t"
     << "fGaus2_tauzRes\t"
@@ -518,6 +550,10 @@ void signalExtraction(bool ispO, bool isMC, const char *caseName, const char *me
       << row.mean_mass << " (" << row.mean_mass_err << ")" << "\t"
       << row.sigma_mass << " (" << row.sigma_mass_err << ")" << "\t"
       << row.mean_tauzRes << " (" << row.mean_tauzRes_err << ")" << "\t"
+      << row.meanN_tauzRes[0] << " (" << row.meanN_tauzRes_err[0] << ")" << "\t"
+      << row.meanN_tauzRes[1] << " (" << row.meanN_tauzRes_err[1] << ")" << "\t"
+      << row.meanN_tauzRes[2] << " (" << row.meanN_tauzRes_err[2] << ")" << "\t"
+      << row.meanN_tauzRes[3] << " (" << row.meanN_tauzRes_err[3] << ")" << "\t"
       << row.sigma0_tauzRes << " (" << row.sigma0_tauzRes_err << ")" << "\t"
       << row.sigma1_tauzRes << " (" << row.sigma1_tauzRes_err << ")" << "\t"
       << row.sigma2_tauzRes << " (" << row.sigma2_tauzRes_err << ")" << "\t"

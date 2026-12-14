@@ -12,7 +12,7 @@ import re
 # ============================================================
 
 if len(sys.argv) < 3:
-    print("Usage: python drawAllPlotsHtml.py PO_CASE_NAME OO_CASE_NAME [DRAW_DIAGNOSTICS] [MC]")
+    print("Usage: python drawAllPlotsHtml.py PO_CASE_NAME OO_CASE_NAME [DRAW_DIAGNOSTICS] [MC] [ACC_EFF]")
     sys.exit(1)
 
 PO_CASE_NAME = sys.argv[1]
@@ -28,6 +28,12 @@ DRAW_DIAGNOSTICS = (
 DRAW_MC = (
     len(sys.argv) > 4
     and sys.argv[4].lower() in ("true", "1", "yes", "y")
+)
+
+# Optional fifth argument: true/false
+DRAW_ACC_EFF = (
+    len(sys.argv) > 5
+    and sys.argv[5].lower() in ("true", "1", "yes", "y")
 )
 
 PO_PLOTS = Path(f"output/outputFits_pO_{PO_CASE_NAME}")
@@ -57,6 +63,9 @@ PO_TAUZ_PARS = Path(f"inputFiles/initialPars_tauz_pO_{PO_CASE_NAME}.txt")
 OO_MASS_PARS = Path(f"inputFiles/initialPars_mass_OO_{OO_CASE_NAME}.txt")
 OO_TAUZ_PARS = Path(f"inputFiles/initialPars_tauz_OO_{OO_CASE_NAME}.txt")
 
+# Acceptance x efficiency plots (produced by AccEff/plotAccEffRatio.C)
+ACC_EFF_PLOTS = Path("AccEff")
+
 OUTPUT = Path("plots/comparison_report.html")
 
 PLOT_WIDTH = 420
@@ -74,6 +83,7 @@ print("OO is directory:", OO_PLOTS.is_dir())
 
 print("Draw NLL and sWeight plots:", DRAW_DIAGNOSTICS)
 print("Draw MC plots and MC tables:", DRAW_MC)
+print("Draw acceptance x efficiency plots:", DRAW_ACC_EFF)
 
 if PO_PLOTS.exists():
     print("PO contents:", list(PO_PLOTS.iterdir())[:10])
@@ -393,6 +403,40 @@ def matching_qa_to_html(directory, system):
     return "\n".join(sections), len(plots)
 
 
+def acc_eff_to_html(directory, system):
+    """
+    Acceptance x efficiency plots for one collision system, in this order:
+        1. (A x eff)_np / (A x eff)_p   vs pT, y
+        2. A x eff prompt + non-prompt overlaid (rec/gen)   vs pT, y
+        3. Normalised generated and reconstructed distributions,
+           prompt and non-prompt overlaid   (pT, then y)
+    Missing plots (e.g. a skipped sample) are left out.
+    """
+
+    if not directory.is_dir():
+        print(f"[WARNING] AccEff directory does not exist: {directory}")
+        return "<p>AccEff directory not found.</p>", 0
+
+    names = [
+        f"AccEffRatio_pT_{system}",
+        f"AccEffRatio_y_{system}",
+        f"AccEff_pT_{system}",
+        f"AccEff_y_{system}",
+        f"DistGen_pT_{system}",
+        f"DistRec_pT_{system}",
+        f"DistGen_y_{system}",
+        f"DistRec_y_{system}",
+    ]
+
+    plots = [directory / f"{name}.pdf" for name in names]
+    plots = [p for p in plots if p.is_file()]
+
+    if not plots:
+        return "<p>No acceptance x efficiency plots found.</p>", 0
+
+    return "\n".join(image_to_html(p) for p in plots), len(plots)
+
+
 # ============================================================
 # BUILD REPORT
 # ============================================================
@@ -440,6 +484,39 @@ if DRAW_DIAGNOSTICS:
     <h3>OO NLL and sWeights — {html.escape(OO_CASE_NAME)}</h3>
     <div class="plot-row">
         {oo_diagnostics_html}
+    </div>
+    """
+
+
+# ============================================================
+# OPTIONAL ACCEPTANCE x EFFICIENCY SECTION
+# ============================================================
+
+acc_eff_section = ""
+
+if DRAW_ACC_EFF:
+    po_acc_eff_html, n_po_acc_eff = acc_eff_to_html(ACC_EFF_PLOTS, "pO")
+    oo_acc_eff_html, n_oo_acc_eff = acc_eff_to_html(ACC_EFF_PLOTS, "OO")
+
+    acc_eff_section = f"""
+    <h2>Acceptance &times; efficiency</h2>
+
+    <p>
+        First: ratio (A&times;&epsilon;)<sub>non-prompt</sub> / (A&times;&epsilon;)<sub>prompt</sub>
+        (enters the fb correction: fb<sub>corr</sub> = fb / [fb + (1 &minus; fb) r]).
+        Then: A&times;&epsilon; = reconstructed / generated MC for prompt and non-prompt J/&psi;,
+        followed by the generated and reconstructed p<sub>T</sub> and y distributions
+        (normalised to unit area; prompt in blue, non-prompt in red).
+    </p>
+
+    <h3>pO</h3>
+    <div class="plot-row">
+        {po_acc_eff_html}
+    </div>
+
+    <h3>OO</h3>
+    <div class="plot-row">
+        {oo_acc_eff_html}
     </div>
     """
 
@@ -781,6 +858,13 @@ h4 {{
 
 
 <!-- ========================================================
+     ACCEPTANCE x EFFICIENCY
+     ======================================================== -->
+
+{acc_eff_section}
+
+
+<!-- ========================================================
      MC SECTION — KEEP AT THE VERY BOTTOM
      ======================================================== -->
 
@@ -817,6 +901,10 @@ if DRAW_MC:
 
     print(f"pO matching/vertex-association plots: {n_po_matching}")
     print(f"OO matching/vertex-association plots: {n_oo_matching}")
+
+if DRAW_ACC_EFF:
+    print(f"pO acceptance x efficiency plots: {n_po_acc_eff}")
+    print(f"OO acceptance x efficiency plots: {n_oo_acc_eff}")
 
 print(f"pO summary: {len(list(SUMMARY_PLOTS.glob('pO_*.pdf')))}")
 print(f"OO summary: {len(list(SUMMARY_PLOTS.glob('OO_*.pdf')))}")
