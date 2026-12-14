@@ -396,57 +396,58 @@ void setDefaultParameters(map<string, string>& parIni, double nEntriesDS) {
     varMap["C_mass"] = {0.5, -1.0, 10.0};
   }
 
+  // All tau_z lengths below (means, widths, decay lengths) are in mm (= c * old ns values, c = 299.792458 mm/ns)
   // TODO: uncomment these blocks after 2nd step fits are validated!!!
-  varMap["xMaxRes"] = {0, -0.0002, 0.0002};
-  varMap["mean_tauzRes"] = {0, -0.0002, 0.0002};
-  // varMap["mean_tauzRes"] = {0, -0.0002, 0.008}; // upper bound only relevant for MC (0.008 is good choice)
+  varMap["xMaxRes"] = {0, -0.05996, 0.05996};
+  varMap["mean_tauzRes"] = {0, -0.05996, 0.05996};
+  // varMap["mean_tauzRes"] = {0, -0.05996, 2.3983}; // upper bound only relevant for MC (2.4 mm is good choice)
   if (parIni["model_tauzRes"] == "extCB" || parIni["model_tauzRes"] == "CB") {
-    varMap["sigma_tauzRes"] = {0.00045, 0.0002, 0.0010};
+    varMap["sigma_tauzRes"] = {0.13491, 0.05996, 0.29979};
     varMap["alpha_tauzRes"] = {1, 0., 3};
     varMap["n_tauzRes"] = {1.5, 0., 10};
   }
   const int nGauss = nGaussTauzRes(parIni);
   if (nGauss >= 2) {
-    varMap["sigma0_tauzRes"] = {0.00045, 0.0002, 0.0010};
-    varMap["sigma1_tauzRes"] = {0.00045, 0.0002, 0.0010};
+    varMap["sigma0_tauzRes"] = {0.13491, 0.05996, 0.29979};
+    varMap["sigma1_tauzRes"] = {0.13491, 0.05996, 0.29979};
     varMap["fGaus0_tauzRes"] = {0.7, 0.4, 1};
   }
   if (nGauss >= 3) {
-    varMap["sigma2_tauzRes"] = {0.00045, 0.0002, 0.0010};
+    varMap["sigma2_tauzRes"] = {0.13491, 0.05996, 0.29979};
     varMap["fGaus1_tauzRes"] = {0.2, 0, 0.4};
   }
   if (nGauss >= 4) {
-    varMap["sigma3_tauzRes"] = {0.00045, 0.0002, 0.0030};
+    varMap["sigma3_tauzRes"] = {0.13491, 0.05996, 0.89938};
     varMap["fGaus2_tauzRes"] = {0.05, 0, 1};
   }
   // Variable means (Gauss3VarMeans / Gauss4VarMeans). The start value is replaced by xMaxRes before
   // the resolution fit; the ranges are kept. The wider Gaussians get a wider range for their mean.
   if (varMeansTauzRes(parIni)) {
-    const double meanHalfRange[4] = {0.0002, 0.0005, 0.001, 0.002};
+    const double meanHalfRange[4] = {0.05996, 0.14990, 0.29979, 0.59958}; // mm (0.0002/0.0005/0.001/0.002 ns)
     for (int i = 0; i < nGauss; i++) {
       varMap[Form("mean%d_tauzRes", i)] = {0, -meanHalfRange[i], meanHalfRange[i]};
     }
   }
 
   // varMap["fb_tauzSig"] = {0.1, 0.1, 0.6};
-  varMap["lambdaDssNpr_tauzSig"] = {0.0014, 0.0001, 0.0050};
+  varMap["lambdaDssNpr_tauzSig"] = {0.41971, 0.029979, 1.4990};
   
   // tauz background (TripleDecay). Same for every pT bin for now.
-  // Old limits: fractions stuck at 0.2/0.9 and lambdas stuck at 0.08 (OO, Dec 2026).
+  // Old limits: fractions stuck at 0.2/0.9 and lambdas stuck at 0.08 ns = 24 mm (OO, Dec 2026).
   //  - The fractions are physical in [0, 1]; the old [0.2, 0.9(5)] walls were hit.
-  //  - The old lambda starts (0.03-0.055 ns) are longer than the +-0.02 ns fit window: the exponential
-  //    is flat there, the gradient vanishes and MIGRAD drifts to the 0.08 wall. The data tails fall with
-  //    ~0.005-0.01 ns and the core with ~0.001 ns, so start there.
-  //  - Upper limit 0.03 ns (1.5x the window half-width): beyond that the component is flat anyway.
+  //  - The old lambda starts (9-16.5 mm) are longer than the +-6 mm fit window: the exponential
+  //    is flat there, the gradient vanishes and MIGRAD drifts to the 24 mm wall. The data tails fall with
+  //    ~1.5-3 mm and the core with ~0.3 mm, so start there.
+  //  - Upper limit 9 mm (1.5x the window half-width): beyond that the component is flat anyway.
   //  - The double-sided decay describes the narrow core, the single-sided/flipped ones the longer tails.
   //    Giving them different ranges stops them from swapping roles between bins.
   //  - Lower limits are raised further by protectDecayLambdas() if the resolution is wide.
   varMap["fDfssNpr_tauzBkg"] = {0.5, 0., 1.};
   varMap["fDNpr_tauzBkg"] = {0.5, 0., 1.};
   varMap["fb_tauzBkg"] = {0.5, 0., 1.};
-  varMap["lambdaDssNpr_tauzBkg"] = {0.005, 0.001, 0.03};
-  varMap["lambdaDfNpr_tauzBkg"] = {0.005, 0.001, 0.03};
-  varMap["lambdaDdsNpr_tauzBkg"] = {0.0012, 0.0003, 0.005};
+  varMap["lambdaDssNpr_tauzBkg"] = {1.4990, 0.29979, 8.9938};
+  varMap["lambdaDfNpr_tauzBkg"] = {1.4990, 0.29979, 8.9938};
+  varMap["lambdaDdsNpr_tauzBkg"] = {0.35975, 0.089938, 1.4990};
   
   for (auto it = varMap.begin(); it != varMap.end(); ++it) {
     cout << "[INFO] adding the input file parameters for " << it->first << endl;
@@ -717,7 +718,7 @@ void fixParPDF(RooWorkspace* ws, RooFitResult* fitResult, map<string, string> &p
 //
 // The analytic convolution of exp(-|t|/tau) with a Gaussian of width sigma contains the factor
 //   exp( sigma^2/(2 tau^2) + |t|/tau ) * erfc(...)
-// When tau << sigma (e.g. sigma2_tauzRes ~ 0.009 ns and a decay length that MIGRAD pushes to ~1e-4 ns)
+// When tau << sigma (e.g. sigma2_tauzRes ~ 2.7 mm and a decay length that MIGRAD pushes to ~0.03 mm)
 // the exponential overflows to inf, the erfc underflows to 0 and the product is NaN. This is the
 // "RooGaussModel::analyticalIntegral(...) got nan during case 3" error in the tauz background fit,
 // and every such step forces MIGRAD to back out, leaving broken covariance matrices.
@@ -797,7 +798,7 @@ RooFitResult* runFitPass(RooAbsPdf* pdf, RooAbsData* data, bool extended, const 
 }
 
 // Reduce `data` to the current range of every observable of `pdf`. Changing a RooRealVar's range does
-// not remove entries already stored outside it (tauz is booked in [-0.07, 0.07], the fits use +-0.02).
+// not remove entries already stored outside it (tauz is booked in +-20.99 mm, the fits use +-5.996 mm).
 // Those entries still enter the likelihood while the pdf is normalised on the narrower range, which
 // pulls the decay lengths to their upper walls and makes the model overshoot the edges of the window.
 RooAbsData* reduceToFitRange(RooAbsPdf* pdf, RooAbsData* data) {

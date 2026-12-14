@@ -82,26 +82,27 @@ map<string, double> SignalExtraction1Fit(map<string, string>& parIni, RooWorkspa
   double massMin = 2.4;
   double massMax = 4.0;
 
-  // Set range for plotting the tau_z
-  // pO zoom: 0.005
-  // OO zoom: 0.002
-  // nominal fitting range: 0.02 (both cases)
+  // Set range for plotting the tau_z (all tau_z values in mm, see kTauzNsToMm in inputUtils.h)
+  // pO zoom: 1.499 mm (0.005 ns)
+  // OO zoom: 0.600 mm (0.002 ns)
+  // nominal fitting range: 5.996 mm (0.02 ns, both cases)
+  // e.g. -0.005 * kTauzNsToMm
   double tauzMin;
   double tauzMax;
   double tauzMinFitting;
   double tauzMaxFitting;
 
   if (ispO) {
-    tauzMin = -0.005;
-    tauzMax = 0.005;
-    tauzMinFitting = -0.02;
-    tauzMaxFitting = 0.02;
+    tauzMin = -1.5;
+    tauzMax = 1.5;
+    tauzMinFitting = -6.0;
+    tauzMaxFitting = 6.0;
   }
   else {
-    tauzMin = -0.02;
-    tauzMax = 0.02;
-    tauzMinFitting = -0.02;
-    tauzMaxFitting = 0.02;
+    tauzMin = -6.0;
+    tauzMax = 6.0;
+    tauzMinFitting = -6.0;
+    tauzMaxFitting = 6.0;
   }
 
   int nParTauzRes = -1;
@@ -320,8 +321,8 @@ map<string, double> SignalExtraction1Fit(map<string, string>& parIni, RooWorkspa
           const int nTauzBins = nBins;
           const double tauzMinSB = tauzMin;
           const double tauzMaxSB = tauzMax;
-          TH1D* hTauzPeak = new TH1D("hTauzPeak", ";#tau_{z};Entries", nTauzBins, tauzMinSB, tauzMaxSB);
-          TH1D* hTauzSB = new TH1D("hTauzSB", ";#tau_{z};Entries", nTauzBins, tauzMinSB, tauzMaxSB);
+          TH1D* hTauzPeak = new TH1D("hTauzPeak", ";#tau_{z} (mm);Entries", nTauzBins, tauzMinSB, tauzMaxSB);
+          TH1D* hTauzSB = new TH1D("hTauzSB", ";#tau_{z} (mm);Entries", nTauzBins, tauzMinSB, tauzMaxSB);
 
           hTauzPeak->Sumw2();
           hTauzSB->Sumw2();
@@ -406,8 +407,8 @@ map<string, double> SignalExtraction1Fit(map<string, string>& parIni, RooWorkspa
 
       TH2D* hWeightVsTauz = new TH2D(
           "hWeightVsTauz",
-          "sWeight versus #tau_{z}; #tau_{z} (ns); sWeight",
-          100, tauzMinFitting, 0.02,
+          "sWeight versus #tau_{z}; #tau_{z} (mm); sWeight",
+          100, tauzMinFitting, tauzMaxFitting,
           100, minWeight, maxWeight
       );
 
@@ -423,8 +424,8 @@ map<string, double> SignalExtraction1Fit(map<string, string>& parIni, RooWorkspa
       hWeightVsTauz->Draw("COLZ");
       cWeightVsTauz->SaveAs(Form("%s/cWeights_Tauz_VsTauz_%s.pdf", outDirName.c_str(), rangeLabel.c_str()));
 
-      TH1D* hTauzUnweighted = new TH1D("hTauzUnweighted", ";#tau_{z} (ns); Candidates", nBins, tauzMinFitting, tauzMaxFitting);
-      TH1D* hTauzWeighted = new TH1D("hTauzWeighted", ";#tau_{z} (ns); Weighted candidates", nBins, tauzMinFitting, tauzMaxFitting);
+      TH1D* hTauzUnweighted = new TH1D("hTauzUnweighted", ";#tau_{z} (mm); Candidates", nBins, tauzMinFitting, tauzMaxFitting);
+      TH1D* hTauzWeighted = new TH1D("hTauzWeighted", ";#tau_{z} (mm); Weighted candidates", nBins, tauzMinFitting, tauzMaxFitting);
 
       hTauzWeighted->Sumw2();
 
@@ -457,13 +458,13 @@ map<string, double> SignalExtraction1Fit(map<string, string>& parIni, RooWorkspa
       // ************************************************************************************
 
       // We need a very fine binning to estimate the xMaxRes
-      RooPlot* tauzResFrameXmaxRes = ws->var("tauz")->frame(Range(-0.000005, 0), Bins(nBins));
+      RooPlot* tauzResFrameXmaxRes = ws->var("tauz")->frame(Range(-0.000005 * kTauzNsToMm, 0), Bins(nBins));
       ws->data(sigDataSet)->plotOn(tauzResFrameXmaxRes, DataError(RooAbsData::SumW2));
       RooHist* hist = (RooHist*) tauzResFrameXmaxRes->getObject(0);
       ws->var("xMaxRes")->setVal(getMax(hist));
       double xMaxRes = ws->var("xMaxRes")->getVal(); // to get the mean of the resolution function
       // xMaxRes = 0.;
-      cout << "[INFO] xMaxRes = " << xMaxRes << " ns" << endl;
+      cout << "[INFO] xMaxRes = " << xMaxRes << " mm" << endl;
       ws->var("mean_tauzRes")->setVal(xMaxRes);
       ws->var("mean_tauzRes")->setConstant(kTRUE);
       initVarMeansTauzRes(ws, parIni, xMaxRes);
@@ -586,13 +587,13 @@ map<string, double> SignalExtraction1Fit(map<string, string>& parIni, RooWorkspa
     ws->data(sigDataSet)->plotOn(tauzResFrame, DataError(RooAbsData::SumW2));
 
     // We need a very fine binning to estimate the xMaxRes
-    RooPlot* tauzResFrameXmaxRes = ws->var("tauz")->frame(Range(-0.000005, 0), Bins(nBins));
+    RooPlot* tauzResFrameXmaxRes = ws->var("tauz")->frame(Range(-0.000005 * kTauzNsToMm, 0), Bins(nBins));
     ws->data(sigDataSet)->plotOn(tauzResFrameXmaxRes, DataError(RooAbsData::SumW2));
     RooHist* hist = (RooHist*) tauzResFrameXmaxRes->getObject(0);
     ws->var("xMaxRes")->setVal(getMax(hist));
     double xMaxRes = ws->var("xMaxRes")->getVal(); // to get the mean of the resolution function
     // xMaxRes = 0.;
-    cout << "[INFO] xMaxRes = " << xMaxRes << " ns" << endl;
+    cout << "[INFO] xMaxRes = " << xMaxRes << " mm" << endl;
     ws->var("mean_tauzRes")->setVal(xMaxRes);
     initVarMeansTauzRes(ws, parIni, xMaxRes);
     // double bias = 0.2;

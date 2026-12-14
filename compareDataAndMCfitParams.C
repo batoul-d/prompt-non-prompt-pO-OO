@@ -56,11 +56,11 @@ vector<Observable> GetObservables(bool isOO)
         {"fit chi2 (last performed)", "Fir #chi^{2}", "chi2", kBlack, 0, 100, false},
         {"fit chi2 (last performed)", "Fir #chi^{2} zoomed", "chi2zoom", kBlack, 0, 10, false},
 
-        {"mean_tauzRes (ns)", "Mean #tau_{z} resolution", "mean", kBlack, -0.00001, 0.00001, false},
+        {"mean_tauzRes (mm)", "Mean #tau_{z} resolution (mm)", "mean", kBlack, -0.003, 0.003, false},
 
-        {"sigma0_tauzRes (ns)", "#sigma_{0}", "sigma", kRed+1, 0.0001, 1.0, true},
-        {"sigma1_tauzRes (ns)", "#sigma_{1}", "sigma", kBlue+1, 0.0001, 1.0, true},
-        {"sigma2_tauzRes (ns)", "#sigma_{2}", "sigma", kGreen+2, 0.0001, 1.0, true},
+        {"sigma0_tauzRes (mm)", "#sigma_{0} (mm)", "sigma", kRed+1, 0.03, 300., true},
+        {"sigma1_tauzRes (mm)", "#sigma_{1} (mm)", "sigma", kBlue+1, 0.03, 300., true},
+        {"sigma2_tauzRes (mm)", "#sigma_{2} (mm)", "sigma", kGreen+2, 0.03, 300., true},
 
         {"fGaus0_tauzRes", "f_{0}", "fraction", kRed+1, 0.01, 1.1, false},
         {"fGaus1_tauzRes", "f_{1}", "fraction", kBlue+1, 0.01, 1.1, false}
@@ -68,7 +68,7 @@ vector<Observable> GetObservables(bool isOO)
 
     if (isOO) {
         obs.push_back(
-            {"sigma3_tauzRes (ns)", "#sigma_{3}", "sigma", kMagenta+1, 0.0001, 1.0, true}
+            {"sigma3_tauzRes (mm)", "#sigma_{3} (mm)", "sigma", kMagenta+1, 0.03, 300., true}
         );
 
         obs.push_back(

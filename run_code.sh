@@ -7,15 +7,16 @@
 # TODO: add sweight plots in a different part of the html file
 
 # Run analysis
-RUN_ANALYSIS=true
+RUN_ANALYSIS=false
 MC=false
 DO_QC=true
 SAVE_LOG=true
 SPLOT_QA=false
+ACC_EFF=true        # run AccEff/run_acceptanceXefficiency.sh and add an A x eff section to the report
 
 # Collision systems
 PO=true
-OO=true
+OO=false
 
 # Case names
 # PO_CASE="fb_test"
@@ -37,6 +38,17 @@ FIT_TAUZ_1D=true
 FIT_TAUZ_NP_1D=true
 FIT_2D=true
 PLOT_RESULTS=true
+
+# ============================================================
+# CALCULATE ACCEPTANCE x EFFICIENCY (when requested)
+# ============================================================
+# Inputs: AccEff/inputFiles_<pO|OO>_<prompt|nonprompt>.txt (empty list = skip sample)
+# fMcDecision selections: see mcRec()/mcGen() in AccEff/run_acceptanceXefficiency.sh
+
+if [ "$ACC_EFF" = true ]; then
+    echo "Running acceptance x efficiency"
+    bash AccEff/run_acceptanceXefficiency.sh
+fi
 
 # ============================================================
 # RUN ANALYSIS
@@ -85,7 +97,7 @@ fi
 if [ "$DO_QC" = true ]; then
 
     root -l -q "compareDataAndMCfitParams.C(\"$PO_CASE\", \"$PO_CASE_MC\", \"$OO_CASE\", \"$OO_CASE_MC\")"
-    python3 drawAllPlotsHtml.py "$PO_CASE" "$OO_CASE" "$SPLOT_QA" "$MC"
+    python3 drawAllPlotsHtml.py "$PO_CASE" "$OO_CASE" "$SPLOT_QA" "$MC" "$ACC_EFF"
     open plots/comparison_report.html
 
 fi
