@@ -7,29 +7,39 @@
 # TODO: add sweight plots in a different part of the html file
 
 # Run analysis
-RUN_ANALYSIS=false
+RUN_ANALYSIS=true
 MC=false
 DO_QC=true
 SAVE_LOG=true
 SPLOT_QA=false
-ACC_EFF=true        # run AccEff/run_acceptanceXefficiency.sh and add an A x eff section to the report
+ACC_EFF=false        # run AccEff/run_acceptanceXefficiency.sh and add an A x eff section to the report
 
 # Collision systems
 PO=true
-OO=false
+OO=true
 
 # Case names
-# PO_CASE="fb_test"
-PO_CASE="fineBins_copy"
+# PO_CASE="fineBins_copy_VWG"
+PO_CASE="fineBins_copy_3GaussVarMeans"
 PO_CASE_MC="fineBins_copy"
 OO_CASE="fineBins_VWG_4Gaussians"
 OO_CASE_MC="fineBins_VWG_4Gaussians"
+
+# Mass background variations (MC cases can stay at the nominal ones: MC fits have no background)
+# PO_CASE="fineBins_copy_VWG"
+# PO_CASE="fineBins_copy_Exp"
+# PO_CASE="fineBins_copy_DoubleExp"
+# PO_CASE="fineBins_copy_ExpPowLaw"
+# OO_CASE="fineBins_Exp_4Gaussians"
+# OO_CASE="fineBins_DoubleExp_4Gaussians"
+# OO_CASE="fineBins_ExpPowLaw_4Gaussians"
 
 # PO_CASE="fineBins_copy_3GaussVarMeans"
 # OO_CASE="fineBins_VWG_4GaussVarMeans"
 
 # Signal extraction method
 METHOD="sPlot"
+TAUZ_BKG_TEMPLATE=true   # tauz background: true = RooKeysPdf template, false = parametric fit (TripleDecay)
 
 # Fit options
 REMAKE_DS=true
@@ -71,9 +81,9 @@ if [ "$RUN_ANALYSIS" = true ]; then
 
         if [ "$SAVE_LOG" = true ]; then
             echo "Running pO analysis: $PO_CASE" >> "$LOG_FILE_PO"
-            root -l -q "InputToResults.C(true, $MC, \"$PO_CASE\", \"$METHOD\", $REMAKE_DS, $FIT_MASS_1D, $FIT_TAUZ_1D, $FIT_TAUZ_NP_1D, $FIT_2D, $PLOT_RESULTS)" >> "$LOG_FILE_PO" 2>&1
+            root -l -q "InputToResults.C(true, $MC, \"$PO_CASE\", \"$METHOD\", $REMAKE_DS, $FIT_MASS_1D, $FIT_TAUZ_1D, $FIT_TAUZ_NP_1D, $FIT_2D, $PLOT_RESULTS, $TAUZ_BKG_TEMPLATE)" >> "$LOG_FILE_PO" 2>&1
         else
-            root -l -q "InputToResults.C(true, $MC, \"$PO_CASE\", \"$METHOD\", $REMAKE_DS, $FIT_MASS_1D, $FIT_TAUZ_1D, $FIT_TAUZ_NP_1D, $FIT_2D, $PLOT_RESULTS)"
+            root -l -q "InputToResults.C(true, $MC, \"$PO_CASE\", \"$METHOD\", $REMAKE_DS, $FIT_MASS_1D, $FIT_TAUZ_1D, $FIT_TAUZ_NP_1D, $FIT_2D, $PLOT_RESULTS, $TAUZ_BKG_TEMPLATE)"
         fi
     fi
 
@@ -82,9 +92,9 @@ if [ "$RUN_ANALYSIS" = true ]; then
 
         if [ "$SAVE_LOG" = true ]; then
             echo "Running OO analysis: $OO_CASE" >> "$LOG_FILE_OO"
-            root -l -q "InputToResults.C(false, $MC, \"$OO_CASE\", \"$METHOD\", $REMAKE_DS, $FIT_MASS_1D, $FIT_TAUZ_1D, $FIT_TAUZ_NP_1D, $FIT_2D, $PLOT_RESULTS)" >> "$LOG_FILE_OO" 2>&1
+            root -l -q "InputToResults.C(false, $MC, \"$OO_CASE\", \"$METHOD\", $REMAKE_DS, $FIT_MASS_1D, $FIT_TAUZ_1D, $FIT_TAUZ_NP_1D, $FIT_2D, $PLOT_RESULTS, $TAUZ_BKG_TEMPLATE)" >> "$LOG_FILE_OO" 2>&1
         else
-            root -l -q "InputToResults.C(false, $MC, \"$OO_CASE\", \"$METHOD\", $REMAKE_DS, $FIT_MASS_1D, $FIT_TAUZ_1D, $FIT_TAUZ_NP_1D, $FIT_2D, $PLOT_RESULTS)"
+            root -l -q "InputToResults.C(false, $MC, \"$OO_CASE\", \"$METHOD\", $REMAKE_DS, $FIT_MASS_1D, $FIT_TAUZ_1D, $FIT_TAUZ_NP_1D, $FIT_2D, $PLOT_RESULTS, $TAUZ_BKG_TEMPLATE)"
         fi
     fi
 

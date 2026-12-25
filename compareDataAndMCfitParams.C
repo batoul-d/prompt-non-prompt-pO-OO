@@ -50,31 +50,28 @@ struct Observable {
     bool logY;
 };
 
-vector<Observable> GetObservables(bool isOO)
+// Ymin >= Ymax means: automatic y range from the plotted points (with headroom for the legend).
+// logY: log scale with an automatic range. For the means (all negative) -mean is drawn on a log scale.
+// All Gaussian components (0-3) are listed; components that are not in the fit model have NaN in the
+// summary TSV, are skipped by ParseValue and therefore do not appear. So the number of Gaussians can
+// differ per pT bin (model_tauzRes per row of the config).
+vector<Observable> GetObservables(bool /*isOO*/)
 {
+    const int gausColor[4] = {kRed+1, kBlue+1, kGreen+2, kMagenta+1};
     vector<Observable> obs = {
-        {"fit chi2 (last performed)", "Fir #chi^{2}", "chi2", kBlack, 0, 100, false},
-        {"fit chi2 (last performed)", "Fir #chi^{2} zoomed", "chi2zoom", kBlack, 0, 10, false},
+        {"fit chi2 (last performed)", "Fit #chi^{2}/ndf", "chi2", kBlack, 0, 0, false},
+        {"fit chi2 (last performed)", "Fit #chi^{2}/ndf zoomed", "chi2zoom", kBlack, 0, 3, false},
 
-        {"mean_tauzRes (mm)", "Mean #tau_{z} resolution (mm)", "mean", kBlack, -0.003, 0.003, false},
-
-        {"sigma0_tauzRes (mm)", "#sigma_{0} (mm)", "sigma", kRed+1, 0.03, 300., true},
-        {"sigma1_tauzRes (mm)", "#sigma_{1} (mm)", "sigma", kBlue+1, 0.03, 300., true},
-        {"sigma2_tauzRes (mm)", "#sigma_{2} (mm)", "sigma", kGreen+2, 0.03, 300., true},
-
-        {"fGaus0_tauzRes", "f_{0}", "fraction", kRed+1, 0.01, 1.1, false},
-        {"fGaus1_tauzRes", "f_{1}", "fraction", kBlue+1, 0.01, 1.1, false}
+        // common mean (Gauss2/3/4); dropped from the plot when the per-Gaussian means are available
+        {"mean_tauzRes (mm)", "#tau_{z0}", "mean", kBlack, 0, 0, false},
     };
-
-    if (isOO) {
-        obs.push_back(
-            {"sigma3_tauzRes (mm)", "#sigma_{3} (mm)", "sigma", kMagenta+1, 0.03, 300., true}
-        );
-
-        obs.push_back(
-            {"fGaus2_tauzRes", "f_{2}", "fraction", kGreen+2, 0.01, 1, true}
-        );
-    }
+    // per-Gaussian means (Gauss2/3/4VarMeans)
+    for (int i = 0; i < 4; i++)
+        obs.push_back({"mean" + to_string(i) + "_tauzRes (mm)", "#tau_{z0;" + to_string(i) + "}", "mean", gausColor[i], 0, 0, true});
+    for (int i = 0; i < 4; i++)
+        obs.push_back({"sigma" + to_string(i) + "_tauzRes (mm)", "#sigma_{" + to_string(i) + "}", "sigma", gausColor[i], 0, 0, true});
+    for (int i = 0; i < 3; i++)
+        obs.push_back({"fGaus" + to_string(i) + "_tauzRes", "f_{" + to_string(i) + "}", "fraction", gausColor[i], 0, 0, true});
 
     return obs;
 }
@@ -127,6 +124,33 @@ bool ParseValue(string input, double& value, double& error)
     }
     catch (...) {
         return false;
+    }
+}
+
+// The number of Gaussians can differ per pT bin (e.g. Gauss2VarMeans in the last bin and Gauss4VarMeans
+// elsewhere). The widest Gaussian of a reduced model plays the role of the widest Gaussian of the full
+// model, so its mean and width are drawn as the outermost component (and not among the inner ones).
+void RemapReducedModels(Table& table)
+{
+    auto key = [](const char* par, int i) { return string(par) + to_string(i) + "_tauzRes (mm)"; };
+    map<double, int> nGaus; // pT bin centre -> number of Gaussians
+    for (int i = 0; i < 4; i++)
+        for (const auto& pt : table.values[key("sigma", i)]) nGaus[pt.x] = max(nGaus[pt.x], i + 1);
+    int nMax = 0;
+    for (const auto& kv : nGaus) nMax = max(nMax, kv.second);
+    for (const auto& kv : nGaus) {
+        const int n = kv.second;
+        if (n == 0 || n == nMax) continue;
+        for (const char* par : {"sigma", "mean"}) {
+            auto& from = table.values[key(par, n - 1)];
+            auto& to = table.values[key(par, nMax - 1)];
+            for (auto it = from.begin(); it != from.end(); ) {
+                if (it->x == kv.first) { to.push_back(*it); it = from.erase(it); }
+                else ++it;
+            }
+            sort(to.begin(), to.end(), [](const auto& a, const auto& b) { return a.x < b.x; });
+        }
+        cout << "[INFO] pT bin at " << kv.first << ": " << n << " Gaussians, widest drawn as component " << nMax - 1 << endl;
     }
 }
 
@@ -241,6 +265,7 @@ Table ReadTable(const char* filename, const vector<Observable>& observables)
         }
     }
 
+    RemapReducedModels(table);
     return table;
 }
 
@@ -269,10 +294,42 @@ void DrawGroup(
     legend->SetBorderSize(0);
     legend->SetFillStyle(0);
 
+    // With variable means the common mean_tauzRes is not used by the model (written as 0): skip it
+    auto hasPoints = [&](const string& name) {
+        return (hasData && data.values.count(name) && !data.values.at(name).empty()) ||
+               (hasMC && mc.values.count(name) && !mc.values.at(name).empty());
+    };
+    bool hasVarMeans = false;
+    for (int i = 0; i < 4; i++) hasVarMeans |= hasPoints("mean" + to_string(i) + "_tauzRes (mm)");
+
+    // Means: if all plotted means are negative, draw -mean on a log scale (core ~0.01 mm, tail ~1 mm)
+    bool groupLog = false;
+    for (const auto& obs : observables) if (obs.group == group) groupLog |= obs.logY;
+    double ySign = 1.;
+    if (group == "mean") {
+        bool allNeg = true;
+        for (const auto& obs : observables) {
+            if (obs.group != group || (hasVarMeans && obs.name == "mean_tauzRes (mm)")) continue;
+            for (const Table* t : {&data, &mc})
+                if (t->values.count(obs.name)) for (const auto& p : t->values.at(obs.name)) allNeg &= (p.y < 0);
+        }
+        if (allNeg && groupLog) ySign = -1.;
+        else groupLog = false;
+    }
+
+    // small horizontal offset per component so overlapping points stay visible
+    int iSeries = 0;
+    double yLo = 1e30, yHi = -1e30;
+
     for (const auto& obs : observables) {
 
         if (obs.group != group)
             continue;
+        if (hasVarMeans && obs.name == "mean_tauzRes (mm)")
+            continue;
+        if (!hasPoints(obs.name))
+            continue;
+        const double xShift = 0.12 * iSeries++;
 
         // DATA: solid line
         if (hasData && data.values.count(obs.name)) {
@@ -284,8 +341,13 @@ void DrawGroup(
                 TGraphErrors* gr = new TGraphErrors(points.size());
 
                 for (int i = 0; i < (int)points.size(); ++i) {
-                    gr->SetPoint(i, points[i].x, points[i].y);
+                    const double y = ySign * points[i].y;
+                    gr->SetPoint(i, points[i].x + xShift, y);
                     gr->SetPointError(i, points[i].ex, points[i].ey);
+                    // range from the central values (+ errors if they stay positive on a log scale)
+                    const double lo = (groupLog && y - points[i].ey <= 0) ? y : y - points[i].ey;
+                    yLo = std::min(yLo, lo);
+                    yHi = std::max(yHi, y + points[i].ey);
                 }
 
                 gr->SetLineColor(obs.color);
@@ -315,8 +377,13 @@ void DrawGroup(
                 TGraphErrors* gr = new TGraphErrors(points.size());
 
                 for (int i = 0; i < (int)points.size(); ++i) {
-                    gr->SetPoint(i, points[i].x, points[i].y);
+                    const double y = ySign * points[i].y;
+                    gr->SetPoint(i, points[i].x + xShift, y);
                     gr->SetPointError(i, points[i].ex, points[i].ey);
+                    // range from the central values (+ errors if they stay positive on a log scale)
+                    const double lo = (groupLog && y - points[i].ey <= 0) ? y : y - points[i].ey;
+                    yLo = std::min(yLo, lo);
+                    yHi = std::max(yHi, y + points[i].ey);
                 }
 
                 gr->SetLineColor(obs.color);
@@ -337,12 +404,22 @@ void DrawGroup(
         }
     }
 
+    if (!mg->GetListOfGraphs()) {
+        cout << "[INFO] Nothing to plot for " << system << " " << group << endl;
+        return;
+    }
+
     mg->SetTitle("");
     mg->Draw("A");
 
     mg->SetTitle(Form("%s", system.c_str()));
     mg->GetXaxis()->SetTitle("p_{T} (GeV/c)");
-    mg->GetYaxis()->SetTitle("Fit parameter");
+    string yTitle = "Fit parameter";
+    if (group == "mean") yTitle = ySign < 0 ? "#minus #tau_{z} resolution mean (mm)" : "#tau_{z} resolution mean (mm)";
+    else if (group == "sigma") yTitle = "#tau_{z} resolution width (mm)";
+    else if (group == "fraction") yTitle = "Gaussian fraction";
+    else if (group == "chi2" || group == "chi2zoom") yTitle = "#chi^{2}/ndf";
+    mg->GetYaxis()->SetTitle(yTitle.c_str());
 
     mg->GetXaxis()->SetLimits(0, 12);
 
@@ -358,13 +435,28 @@ void DrawGroup(
     canvas->SetLeftMargin(0.13);
     canvas->SetBottomMargin(0.12);
 
+    // y range: fixed if given, otherwise from the points with ~40% (linear) or ~1 decade (log) headroom
+    // at the top for the legend
     for (const auto& obs : observables) {
-        if (obs.group == group) {
-            mg->GetYaxis()->SetRangeUser(obs.Ymin, obs.Ymax);
-            if (obs.logY)
+        if (obs.group != group) continue;
+        if (obs.Ymin < obs.Ymax) mg->GetYaxis()->SetRangeUser(obs.Ymin, obs.Ymax);
+        else if (yLo < yHi || (groupLog && yHi > 0)) {
+            if (groupLog && yHi > 0) {
+                yLo = std::max(yLo, 1e-3 * yHi);   // e.g. a fraction ~1e-8 at its limit: do not stretch the axis
+                const double decades = std::log10(yHi / yLo);
+                double top = yHi * std::pow(10., 0.6 * decades + 0.4);
+                if (group == "fraction") top = std::min(top, 3.);   // fractions <= 1 (room for the legend)
+                mg->GetYaxis()->SetRangeUser(yLo / std::pow(10., 0.15 * decades + 0.15), top);
                 canvas->SetLogy();
-            break;
+            }
+            else {
+                const double span = yHi - yLo;
+                double lo = yLo - 0.15 * span, hi = yHi + 0.6 * span;
+                if (yLo >= 0 && lo < 0) lo = 0;   // chi2, fractions: no negative axis
+                mg->GetYaxis()->SetRangeUser(lo, hi);
+            }
         }
+        break;
     }
 
     canvas->SaveAs(

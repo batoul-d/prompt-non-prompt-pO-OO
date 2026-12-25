@@ -27,7 +27,15 @@
 void signalExtraction(bool ispO=true, bool isMC =false, const char *caseName = "nominal", const char *methodName = "sPlot", bool remakeDS =false, bool fitMass=true, bool fitTauz=false, bool fitNpTauz=false, bool fitTauzBkg=false);
 void plotResult(bool ispO=true, const char *caseName = "nominal", string axisName = "pt", int incMinCent=0, int incMaxCent=100, float incMinPt=0., float incMaxPt=50., float incMinRap=-3.5, float incMaxRap=-2.5, float incMinChi2=0, float incMaxChi2=50, bool diffChi2=false, bool isMC=false);
 
-void InputToResults(bool ispO=true, bool isMC=false, const char *caseName = "nominal", const char *methodName = "sPlot", bool remakeDS = false, bool fitMass1D=true, bool fitTauz1D=false, bool fitNpTauz1D=false, bool fit2D=false, bool plotResults = false) {
+// tauz background: true = RooKeysPdf template (Keys), false = parametric fit (TripleDecay).
+// Overrides modelNpr_tauzBkg of the config. Template options (mirror, rho, asinh scale) can still be given
+// in the config as "Keys,<mirror>,<rho>,<s>"; with the bool true and a parametric model in the config, "Keys"
+// (default options) is used.
+bool gTauzBkgTemplate = true;
+
+void InputToResults(bool ispO=true, bool isMC=false, const char *caseName = "nominal", const char *methodName = "sPlot", bool remakeDS = false, bool fitMass1D=true, bool fitTauz1D=false, bool fitNpTauz1D=false, bool fit2D=false, bool plotResults = false, bool tauzBkgTemplate = true) {
+  gTauzBkgTemplate = tauzBkgTemplate;
+  cout << "[INFO] tauz background: " << (gTauzBkgTemplate ? "RooKeysPdf template" : "parametric fit (TripleDecay)") << endl;
   gROOT->ProcessLine(".L RooExtCBShape.cxx+");
   gROOT->ProcessLine(".L Libs/VWGPdf.cxx+");
   // Enable the lines below to make roofit shut up its verbosity (or enable for debugging)
@@ -98,6 +106,12 @@ void signalExtraction(bool ispO, bool isMC, const char *caseName, const char *me
   vector< map<string, double> >  allResults;
   
   if (!addParameters(Form("inputFiles/initialPars_%s_%s%s_%s.txt", fitMass?(fitTauz?"tauz":"mass"):"tauz", ispO?"pO":"OO", isMC?"_MC":"", caseName), cutVector, parIniVector)) { return; } //if 1D fit on mass or tauz it reads the corresponding file, if it's 2D it reads the mass but the other variables get added from the default values and then they are fixed
+  // tauz background model from the gTauzBkgTemplate switch
+  for (auto& parIni : parIniVector) {
+    const bool cfgIsKeys = parIni["modelNpr_tauzBkg"].rfind("Keys", 0) == 0;
+    if (gTauzBkgTemplate && !cfgIsKeys) parIni["modelNpr_tauzBkg"] = "Keys";
+    if (!gTauzBkgTemplate && (cfgIsKeys || parIni["modelNpr_tauzBkg"] == "")) parIni["modelNpr_tauzBkg"] = "TripleDecay";
+  }
   
   string outputName = Form("output/output_fit%s%s_%s%s_%s.root", fitMass?"Mass":"", fitTauz?"Tauz":"", ispO?"pO":"OO", isMC?"_MC":"", caseName);
   if (gSystem->AccessPathName("output")) gSystem->mkdir("output", true);
@@ -278,7 +292,9 @@ void signalExtraction(bool ispO, bool isMC, const char *caseName, const char *me
       ws->import(*cutDatasetUpperSideBand, RooFit::Rename("dataSBHigh"));
     }
 
-    if (fitTauz && !fitMass && !isMC) { // Import the datasets from the mass fit
+    // Import the datasets from the mass fit. Also for the 2D fit with sPlot: the RooKeysPdf tauz background
+    // template (modelNpr_tauzBkg = Keys) is built from sPlotDsBkg.
+    if (fitTauz && !isMC && (!fitMass || doSplot)) {
       if (doSplot) {
         string sPlotFileName = Form("output/output_fitMass_%s_%s.root", ispO?"pO":"OO", caseName);
         TFile* sPlotFile = TFile::Open(sPlotFileName.c_str());
@@ -572,6 +588,76 @@ void signalExtraction(bool ispO, bool isMC, const char *caseName, const char *me
 }
 
 
+// ============================================================
+// Acceptance x efficiency correction of fb
+// ============================================================
+// The ratio r = (A x eff)_np / (A x eff)_p is produced by
+//   AccEff/run_acceptanceXefficiency.sh  ->  AccEff/AccEffResults_<pO|OO>.root
+//   histograms: hAccEffRatio_Pt_<sp>, hAccEffRatio_Rapidity_<sp>, hAccEffRatio_Integrated_<sp>
+// and applied (data only) as
+//   fb_corr = fb / [ fb + (1 - fb) * r ]
+// Set kApplyAccEffCorrection = false to switch it off.
+const bool kApplyAccEffCorrection = true;
+const char *kAccEffDir = "AccEff";
+
+// Load the np/p ratio for the plotted axis: pT -> vs pT, rapidity -> vs y,
+// anything else (centrality, chi2) -> integrated value. nullptr if not available.
+TH1D *loadAccEffRatio(bool ispO, const string &axisName)
+{
+  const string sp = ispO ? "pO" : "OO";
+  const string fileName = Form("%s/AccEffResults_%s.root", kAccEffDir, sp.c_str());
+  if (gSystem->AccessPathName(fileName.c_str())) {
+    cout << "[WARNING] A x eff file " << fileName << " not found: fb is NOT corrected" << endl;
+    return nullptr;
+  }
+  string var = "Integrated";
+  if (axisName.find("pt") != string::npos) var = "Pt";
+  else if (axisName.find("rap") != string::npos) var = "Rapidity";
+
+  TFile *f = TFile::Open(fileName.c_str(), "READ");
+  if (!f || f->IsZombie()) {
+    cout << "[WARNING] Cannot open " << fileName << ": fb is NOT corrected" << endl;
+    return nullptr;
+  }
+  TH1D *h = dynamic_cast<TH1D *>(f->Get(Form("hAccEffRatio_%s_%s", var.c_str(), sp.c_str())));
+  if (h) {
+    h = (TH1D *)h->Clone(Form("hAccEffRatio_%s_%s_forFb", var.c_str(), sp.c_str()));
+    h->SetDirectory(nullptr);
+    cout << "[INFO] Correcting fb with " << h->GetName() << " from " << fileName << endl;
+  } else {
+    cout << "[WARNING] hAccEffRatio_" << var << "_" << sp << " not in " << fileName
+         << " (prompt and non-prompt A x eff both needed): fb is NOT corrected" << endl;
+  }
+  f->Close();
+  delete f;
+  return h;
+}
+
+// Ratio r (and error) for the analysis bin [xMin, xMax]. For the integrated
+// histogram the single bin is used. The A x eff bin containing the centre of
+// the analysis bin is taken; a warning is printed if the edges differ.
+bool getAccEffRatio(TH1D *h, double xMin, double xMax, double &r, double &rErr)
+{
+  if (!h) return false;
+  int b = 1;
+  if (!TString(h->GetName()).Contains("_Integrated_")) { // differential: look up the bin
+    double lo = fabs(xMin), hi = fabs(xMax); // rapidity may be stored with either sign
+    if (lo > hi) std::swap(lo, hi);
+    b = h->FindFixBin(0.5 * (lo + hi));
+    if (b < 1 || b > h->GetNbinsX()) {
+      cout << "[WARNING] Analysis bin [" << lo << ", " << hi << "] outside the A x eff range: fb not corrected in this bin" << endl;
+      return false;
+    }
+    const double eLo = h->GetXaxis()->GetBinLowEdge(b), eHi = h->GetXaxis()->GetBinUpEdge(b);
+    if (fabs(eLo - lo) > 1e-4 || fabs(eHi - hi) > 1e-4)
+      cout << "[WARNING] Analysis bin [" << lo << ", " << hi << "] differs from A x eff bin ["
+           << eLo << ", " << eHi << "]: using the A x eff bin. Use the same binning in AccEff/ !" << endl;
+  }
+  r = h->GetBinContent(b);
+  rErr = h->GetBinError(b);
+  return r > 0 && std::isfinite(r);
+}
+
 void plotResult(bool ispO, const char *caseName, string axisName, int incMinCent, int incMaxCent, float incMinPt, float incMaxPt, float incMinRap, float incMaxRap, float incMinChi2, float incMaxChi2, bool diffChi2, bool isMC){
   //cout <<"[INFO] The plotting function is yet to be done"<<endl;
   gStyle->SetOptStat(0);
@@ -585,6 +671,12 @@ void plotResult(bool ispO, const char *caseName, string axisName, int incMinCent
   double *resErr_fb = new double[100];
   double *resErr_pr = new double[100];
   double *resErr_npr = new double[100];
+  double *resVal_fbCorr = new double[100];
+  double *resErr_fbCorr = new double[100];
+  bool anyFbCorr = false;
+
+  // A x eff correction of fb (data only)
+  TH1D *hAccEffRatio = (!isMC && kApplyAccEffCorrection) ? loadAccEffRatio(ispO, axisName) : nullptr;
   
   //string fileName = Form("output/output_%s.root",caseName);
   string fileName;
@@ -731,6 +823,29 @@ void plotResult(bool ispO, const char *caseName, string axisName, int incMinCent
       resVal_fb[iBin] = fb_jpsi;
       resErr_fb[iBin] = fb_jpsi_err;
 
+      // A x eff corrected fb: fb_corr = fb / [fb + (1 - fb) r],  r = (A x eff)_np / (A x eff)_p
+      resVal_fbCorr[iBin] = fb_jpsi;
+      resErr_fbCorr[iBin] = fb_jpsi_err;
+      if (hAccEffRatio) {
+        double xMin = 0., xMax = 0.;
+        if (axisName.find("pt") != std::string::npos) { xMin = ptMin; xMax = ptMax; }
+        else if (axisName.find("rap") != std::string::npos) { xMin = rapMin; xMax = rapMax; }
+        double r = 0., rErr = 0.;
+        if (getAccEffRatio(hAccEffRatio, xMin, xMax, r, rErr)) {
+          const double D = fb_jpsi + (1. - fb_jpsi) * r;
+          if (D > 0) {
+            const double dFb = r / (D * D);                         // d fb_corr / d fb
+            const double dR = -fb_jpsi * (1. - fb_jpsi) / (D * D);  // d fb_corr / d r
+            resVal_fbCorr[iBin] = fb_jpsi / D;
+            resErr_fbCorr[iBin] = sqrt(pow(dFb * fb_jpsi_err, 2) + pow(dR * rErr, 2));
+            anyFbCorr = true;
+            cout << "[INFO] fb correction: bin " << iBin << " r = " << r << " +- " << rErr
+                 << " | fb = " << fb_jpsi << " +- " << fb_jpsi_err
+                 << " -> fb_corr = " << resVal_fbCorr[iBin] << " +- " << resErr_fbCorr[iBin] << endl;
+          }
+        }
+      }
+
       iBin++;
     }//end of if TTree
   }//end of while loop on file components
@@ -769,6 +884,10 @@ void plotResult(bool ispO, const char *caseName, string axisName, int incMinCent
   else if (axisName.find("chi2")!=std::string::npos) {
     results_fb->GetXaxis()->SetTitle("#chi^{2}_{matching}"); 
   }
+  TH1D* results_fbCorr = (TH1D*) results_fb->Clone(Form("results_fbCorr_%s", axisName.c_str()));
+  results_fbCorr->SetLineColor(kRed+1);
+  results_fbCorr->SetMarkerColor(kRed+1);
+  results_fbCorr->SetMarkerStyle(kFullSquare);
   TH1D* results_pr = (TH1D*) results_fb->Clone(Form("results_pr_%s", axisName.c_str()));
   TH1D* results_npr = (TH1D*) results_fb->Clone(Form("results_npr_%s", axisName.c_str()));
 
@@ -806,6 +925,8 @@ results_npr->GetYaxis()->SetRangeUser(0, maxNpr * 1.2);
     int jBin = results_fb->FindFixBin((binEdges[j] + binEdges[j+1]) / 2.);
     results_fb->SetBinContent(jBin, resVal_fb[j]);
     results_fb->SetBinError(jBin, safe(resErr_fb[j]));
+    results_fbCorr->SetBinContent(jBin, resVal_fbCorr[j]);
+    results_fbCorr->SetBinError(jBin, safe(resErr_fbCorr[j]));
     if (isMC && axisName.find("pt") != std::string::npos) {
         double binWidth = binEdges[j+1] - binEdges[j];
         // MC pT: dN/dpT
@@ -836,11 +957,22 @@ results_npr->GetYaxis()->SetRangeUser(0, maxNpr * 1.2);
   TCanvas *cfb = new TCanvas("cfb", "", 800, 800);
   cfb->cd();
   results_fb->Draw("PE1");
+  TLegend *legFb = nullptr;
+  if (anyFbCorr) {
+    results_fbCorr->Draw("PE1 same");
+    legFb = new TLegend(0.15, 0.75, 0.50, 0.88);
+    legFb->SetBorderSize(0);
+    legFb->SetFillStyle(0);
+    legFb->AddEntry(results_fb, "raw", "lep");
+    legFb->AddEntry(results_fbCorr, "A#times#varepsilon corrected", "lep");
+    legFb->Draw();
+  }
   
   float xText=0.5; float yText=0.5;
   
   TLatex* textAlice_fb = AliceText(ispO);
-  TLatex* textCut_fb = cutTextResult(ispO, axisName,xText, yText, incMinCent, incMaxCent, incMinPt, incMaxPt, incMaxRap, incMinRap, incMinChi2, incMaxChi2, diffChi2);
+  // cut text top right (above the high-pT points), not at (xText, yText) where it overlaps the last bin
+  TLatex* textCut_fb = cutTextResult(ispO, axisName, 0.55, 0.85, incMinCent, incMaxCent, incMinPt, incMaxPt, incMaxRap, incMinRap, incMinChi2, incMaxChi2, diffChi2);
   textAlice_fb->Draw();
   textCut_fb->Draw();
   string outDirName = Form("output/outputFits_%s%s_%s", ispO?"pO":"OO", isMC?"_MC":"", caseName);

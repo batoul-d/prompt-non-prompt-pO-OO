@@ -18,6 +18,61 @@
 #include <TLatex.h>
 #include <TLine.h>
 
+#include "RooBinning.h"
+#include "RooPlot.h"
+
+// ============================================================
+// Variable-width tau_z binning for PLOTS only (fits are not affected)
+// ============================================================
+// Fine bins in the peak region, wider bins in the tails (low statistics).
+// Each zone: {upper edge in |tauz| [mm], bin width in that zone [mm]}.
+// Zones are applied symmetrically around tauz = 0.
+// RooFit draws variable-width data normalised to the average bin width,
+// so data and fit curves stay consistent (also for pulls).
+const std::vector<std::pair<double, double>> kTauzPlotZones = {
+  {0.5, 0.0625}, // |tauz| < 0.5 mm : 0.0625 mm (peak, 8 bins per side)
+  {1.0, 0.10},   // 0.5 - 1 mm      : 0.1 mm
+  {2.0, 0.20},   // 1 - 2 mm        : 0.2 mm
+  {4.0, 0.50},   // 2 - 4 mm        : 0.5 mm
+  {1.e3, 1.00}   // > 4 mm          : 1 mm (tails)
+};
+const bool kTauzVariablePlotBinning = true; // false -> uniform binning as before
+const int kTauzPlotMinBins = 20;            // below this (very zoomed frames): uniform binning
+
+RooBinning tauzPlotBinning(double xMin, double xMax, int nUniform = 100)
+{
+  RooBinning uniform(nUniform, xMin, xMax, "tauzPlotBinningUniform");
+  if (!kTauzVariablePlotBinning) return uniform;
+
+  RooBinning binning(xMin, xMax, "tauzPlotBinning");
+  const double lim = std::max(std::fabs(xMin), std::fabs(xMax));
+
+  // boundaries at +-edge, skipping slivers close to the frame edges
+  auto addEdge = [&](double e, double width) {
+    if (e - xMin > 0.5 * width && xMax - e > 0.5 * width) binning.addBoundary(e);
+  };
+
+  double x = 0.;
+  addEdge(0., kTauzPlotZones.front().second);
+  for (const auto &zone : kTauzPlotZones) {
+    while (x < zone.first - 1e-9 && x < lim) {
+      x = std::min(x + zone.second, zone.first);
+      addEdge(x, zone.second);
+      addEdge(-x, zone.second);
+    }
+    if (x >= lim) break;
+  }
+
+  if (binning.numBins() < kTauzPlotMinBins) return uniform;
+  return binning;
+}
+
+// Same, taking the range and nominal number of bins from a tau_z frame
+RooBinning tauzPlotBinning(RooPlot *frame)
+{
+  return tauzPlotBinning(frame->GetXaxis()->GetXmin(), frame->GetXaxis()->GetXmax(), frame->GetNbinsX());
+}
+
 string varFancyLabel(string varLabel="") {
   std::map<std::string, std::string> fancyLabels;
 
@@ -44,6 +99,13 @@ string varFancyLabel(string varLabel="") {
   fancyLabels["c2_mass"] = "c^{Bkg}_{2}";
   fancyLabels["c3_mass"] = "c^{Bkg}_{3}";
   fancyLabels["c4_mass"] = "c^{Bkg}_{4}";
+  fancyLabels["A_mass"] = "A^{Bkg}_{VWG}";
+  fancyLabels["B_mass"] = "B^{Bkg}_{VWG}";
+  fancyLabels["C_mass"] = "C^{Bkg}_{VWG}";
+  fancyLabels["expA_mass"] = "a^{Bkg}_{exp}";
+  fancyLabels["expB_mass"] = "b^{Bkg}_{exp}";
+  fancyLabels["fExp_mass"] = "f^{Bkg}_{exp}";
+  fancyLabels["powN_mass"] = "n^{Bkg}_{pow}";
   
   fancyLabels["xMaxRes"] = "x_{max}^{#tau_{z} res}";
   fancyLabels["mean_tauzRes"] = "#tau_{z0}";
@@ -184,6 +246,8 @@ TLatex *varLatex (RooWorkspace *ws, map<string, string> parIni, double chi2ndf, 
     if (it->first.find("fit")!=std::string::npos || it->first.find("model")!=std::string::npos) continue;
     // With variable means (Gauss3VarMeans/Gauss4VarMeans) the common mean_tauzRes is not used by the model
     if (it->first == "mean_tauzRes" && varMeansTauzRes(parIni)) continue;
+    // Parameter not part of the model of this bin (e.g. a reduced number of Gaussians)
+    if (!ws->var(it->first.c_str())) continue;
     // if (ws->var(it->first.c_str())->isConstant()) continue;
     if (fitMass && fitTauz) {
       if (!(it->first.find("_tauzMass")!=std::string::npos || it->first.find("_tauzSig")!=std::string::npos)) // include the lambda for the tauz nonprompt
@@ -203,7 +267,19 @@ TLatex *varLatex (RooWorkspace *ws, map<string, string> parIni, double chi2ndf, 
       
       else if (!(it->first.find("_tauzSig")!=std::string::npos)) continue; 
     }
-    if (it->first.find("si2s")!=std::string::npos) continue;
+    // if (it->first.find("si2s")!=std::string::npos) continue;
+    // N(psi(2S)) in the 2D fit is fixed to the 1D mass fit: show it anyway, marked as fixed
+    if (it->first == "fPsi2s_tauzMass" && ws->var(it->first.c_str())->isConstant()) {
+      textVar->DrawLatex(xText, yText, Form("%s = %.1f (fixed, 1D mass fit)", varFancyLabel(it->first.c_str()).c_str(), ws->var(it->first.c_str())->getValV()));
+      yText = yText-0.04;
+      continue;
+    }
+    // Fixed resolution widths (e.g. the widest Gaussian, a constant in the config): show them, marked as fixed
+    if (it->first.rfind("sigma", 0) == 0 && it->first.find("_tauzRes") != std::string::npos && ws->var(it->first.c_str())->isConstant() && ws->var(it->first.c_str())->getError() == 0) {
+      textVar->DrawLatex(xText, yText, Form("%s = %g mm (fixed)", varFancyLabel(it->first.c_str()).c_str(), ws->var(it->first.c_str())->getValV()));
+      yText = yText-0.04;
+      continue;
+    }
     if (ws->var(it->first.c_str())->getError()==0 && it->first != "xMaxRes" && it->first != "mean_tauzRes") continue;
     cout << "[INFO] writing variable " << it->first.c_str() << " = ";
     cout << ws->var(it->first.c_str())->getValV();

@@ -9,6 +9,10 @@
 #include "RooNumIntConfig.h"
 #include "RooPlotable.h"
 #include "RooRealVar.h"
+#include "RooKeysPdf.h"
+#include "RooHistPdf.h"
+#include "RooDataHist.h"
+#include "TH1D.h"
 #include "RooAbsReal.h"
 #include "RooGaussian.h"
 #include "RooUniform.h"
@@ -50,29 +54,41 @@ void setDefaultParameters(map<string, string>& parIni, double nEntriesDS);
 // ---------------------------------------------------------------------------------------------
 // Multi-Gaussian tauz resolution models:
 //   Gauss2, Gauss3, Gauss4                 -> all Gaussians share mean_tauzRes (fixed to xMaxRes)
-//   Gauss3VarMeans, Gauss4VarMeans         -> Gaussian i has its own mean<i>_tauzRes (floating)
+//   Gauss2VarMeans, Gauss3VarMeans, Gauss4VarMeans -> Gaussian i has its own mean<i>_tauzRes
+// The model can differ per pT bin (model_tauzRes per row of the config), e.g. Gauss2VarMeans (core + tail)
+// at high pT where the middle Gaussians carry no events.
 // ---------------------------------------------------------------------------------------------
 int nGaussTauzRes(map<string, string>& parIni) {
   const string& m = parIni["model_tauzRes"];
-  if (m == "Gauss2") return 2;
+  if (m == "Gauss2" || m == "Gauss2VarMeans") return 2;
   if (m == "Gauss3" || m == "Gauss3VarMeans") return 3;
   if (m == "Gauss4" || m == "Gauss4VarMeans") return 4;
   return 0; // CB, extCB
 }
+bool keysTauzBkg(map<string, string>& parIni) { return parIni["modelNpr_tauzBkg"].rfind("Keys", 0) == 0; }
+void buildKeysTauzBkg(RooWorkspace* ws, map<string, string>& parIni);
 bool varMeansTauzRes(map<string, string>& parIni) {
   const string& m = parIni["model_tauzRes"];
   return m.size() > 8 && m.compare(m.size() - 8, 8, "VarMeans") == 0;
 }
-// Resolution fit, 1st step: the common mean is fixed to the peak position xMaxRes. With variable means
-// every mean<i>_tauzRes starts at xMaxRes (clipped to its config range) and floats within that range.
+// Resolution fit, 1st step (tauz < xMaxRes only): with variable means every mean<i>_tauzRes is PINNED.
+// On one side of the peak a Gaussian mean is degenerate with its width/fraction: free means ran to
+// their limits and the widths/fractions compensated (f1 > f0, means at 0). Same strategy as
+// SUBARooFitter::EstimateModelResolution: means held in the half-range fit, they float only in the
+// full-range non-prompt (2nd step) fit, see fixParPDF.
+//   all means are pinned at their config start value (pp-like: increasingly negative with width).
+//   The core mean is NOT taken from xMaxRes: xMaxRes is searched in [-0.0015, 0] mm only and is ~0,
+//   while the 2nd step finds the core at -0.01..-0.03 mm. A core pinned 0.02 mm too far right biases
+//   the widths of the left-side fit, which then stay fixed in the 2nd step (pulls -4/+4 at the peak).
+//   Set the per-bin config start of mean0/mean1 to the 2nd-step result of a previous run.
 void initVarMeansTauzRes(RooWorkspace* ws, map<string, string>& parIni, double xMaxRes) {
   if (!varMeansTauzRes(parIni)) return;
+  cout << "[INFO] xMaxRes = " << xMaxRes << " mm is not used for the VarMeans means" << endl;
   for (int i = 0; i < nGaussTauzRes(parIni); i++) {
     RooRealVar* m = ws->var(Form("mean%d_tauzRes", i));
     if (!m) { cout << "[ERROR] mean" << i << "_tauzRes not found in workspace" << endl; continue; }
-    m->setVal(std::min(std::max(xMaxRes, m->getMin()), m->getMax()));
-    m->setConstant(kFALSE);
-    cout << "[INFO] " << m->GetName() << " start = " << m->getVal() << ", range = [" << m->getMin() << ", " << m->getMax() << "]" << endl;
+    m->setConstant(kTRUE);
+    cout << "[INFO] " << m->GetName() << " pinned at " << m->getVal() << " for the 1st step, range = [" << m->getMin() << ", " << m->getMax() << "]" << endl;
   }
 }
 
@@ -83,6 +99,8 @@ void BuildPDF(RooWorkspace* ws, map<string, string>& parIni, bool isMC, bool fit
   
   for(auto it = parIni.cbegin(); it != parIni.cend(); ++it) {
     if(it->first.find("fit")!=std::string::npos || it->first.find("model")!=std::string::npos) continue;
+    // Empty cell: the parameter is not used by the model of this bin (e.g. fewer Gaussians)
+    if (removeSurroundingBrackets(it->second).find_first_not_of(" \t") == std::string::npos) continue;
     
     RooRealVar* var (0x0);
     // read the initial parameter string and get the initial values
@@ -163,6 +181,23 @@ void buildPDF_mass(RooWorkspace* ws, map<string, string> parIni, bool isMC){
     ws->factory("VWGPdf::bkgVWG_mass(mass, A_mass, B_mass, C_mass)");
     ws->factory("RooExtendPdf::bkgPDF_mass(bkgVWG_mass, fBkg_mass)");
   }
+  else if (parIni["modelBkg_mass"] == "Exp") { // exp(expA * m)
+    ws->factory("Exponential::bkgExp_mass(mass, expA_mass)");
+    ws->factory("RooExtendPdf::bkgPDF_mass(bkgExp_mass, fBkg_mass)");
+  }
+  else if (parIni["modelBkg_mass"] == "DoubleExp") { // fExp * exp(expA * m) + (1 - fExp) * exp(expB * m)
+    ws->factory("Exponential::bkgExpA_mass(mass, expA_mass)");
+    ws->factory("Exponential::bkgExpB_mass(mass, expB_mass)");
+    ws->factory("SUM::bkgDExp_mass(fExp_mass*bkgExpA_mass, bkgExpB_mass)");
+    ws->factory("RooExtendPdf::bkgPDF_mass(bkgDExp_mass, fBkg_mass)");
+  }
+  else if (parIni["modelBkg_mass"] == "ExpPowLaw") { // m^(-powN) * exp(expA * m)
+    ws->factory("EXPR::bkgExpPow_mass('pow(mass, -powN_mass) * exp(expA_mass * mass)', mass, powN_mass, expA_mass)");
+    ws->factory("RooExtendPdf::bkgPDF_mass(bkgExpPow_mass, fBkg_mass)");
+  }
+  else if (parIni["modelBkg_mass"] != "Uniform" && parIni["modelBkg_mass"].rfind("Chev", 0) != 0 && parIni["modelBkg_mass"] != "VWG") {
+    cout << "[ERROR] Unknown modelBkg_mass = " << parIni["modelBkg_mass"] << endl;
+  }
 
   if (parIni["modelSig_mass"] == "Gauss") {
     ws->factory("RooGaussian::jpsiGaus_mass(mass, mean_mass, sigma_mass)");
@@ -217,6 +252,16 @@ void buildPDF_tauzRes(RooWorkspace* ws, map<string, string> parIni){
 
     ws->factory("RooAddModel::tauzResModel({gauss0, gauss1, gauss2},{fGaus0_tauzRes, fGaus1_tauzRes})");
   }
+  else if (parIni["model_tauzRes"] == "Gauss2VarMeans") {
+    ws->factory("Gaussian::gauss0_tauzRes(tauz, mean0_tauzRes, sigma0_tauzRes)");
+    ws->factory("Gaussian::gauss1_tauzRes(tauz, mean1_tauzRes, sigma1_tauzRes)");
+    ws->factory("SUM::tauzResPDF(fGaus0_tauzRes*gauss0_tauzRes, gauss1_tauzRes)");
+
+    ws->factory("RooGaussModel::gauss0(tauz, mean0_tauzRes, sigma0_tauzRes)");
+    ws->factory("RooGaussModel::gauss1(tauz, mean1_tauzRes, sigma1_tauzRes)");
+
+    ws->factory("RooAddModel::tauzResModel({gauss0, gauss1},{fGaus0_tauzRes})");
+  }
   else if (parIni["model_tauzRes"] == "Gauss3VarMeans") {
     ws->factory("Gaussian::gauss0_tauzRes(tauz, mean0_tauzRes, sigma0_tauzRes)");
     ws->factory("Gaussian::gauss1_tauzRes(tauz, mean1_tauzRes, sigma1_tauzRes)");
@@ -265,6 +310,9 @@ void buildPDF_tauzRes(RooWorkspace* ws, map<string, string> parIni){
   }
 }
 void buildPDF_tauzBkg(RooWorkspace* ws, map<string, string> parIni) {
+  // Keys: non-parametric RooKeysPdf template of the sPlot background-weighted tauz distribution
+  // (as in RedoSplotSignalFit.C). Nothing to fit: the template is the background tauz shape in the 2D fit.
+  if (keysTauzBkg(parIni)) { buildKeysTauzBkg(ws, parIni); return; }
   if (parIni["modelNpr_tauzBkg"] == "TripleDecay") {
     ws->factory("Decay::ssdNpr_tauzBkg(tauz, lambdaDssNpr_tauzBkg, tauzResModel, RooDecay::SingleSided)");
     ws->factory("Decay::dfNpr_tauzBkg(tauz, lambdaDfNpr_tauzBkg, tauzResModel, RooDecay::Flipped)");
@@ -277,6 +325,83 @@ void buildPDF_tauzBkg(RooWorkspace* ws, map<string, string> parIni) {
   //ws->import(*tauzResPDF, Rename("tauzPrBkgPDF"));
   ws->factory("SUM::tauzBkgPDF(fb_tauzBkg*tauzNprBkgPDF, tauzPrBkgPDF)");
   
+}
+
+// RooKeysPdf template for the tauz background.
+// modelNpr_tauzBkg = "Keys[,<mirror>[,<rho>[,<s>]]]", e.g. "Keys", "Keys,MirrorBoth,1.5,0.3"
+//   mirror: NoMirror, MirrorLeft, MirrorRight, MirrorBoth (default), MirrorAsymLeft, MirrorAsymRight, MirrorAsymBoth
+//   rho   : bandwidth scale (default 1.5; < 1 narrower kernels, > 1 smoother)
+//   s     : the KDE is built in u = asinh(tauz/s) (default s = 0.3 mm; s = 0: directly in tauz). The bkg
+//           tauz distribution has a ~0.1 mm peak and ~1 mm tails; in tauz one bandwidth cannot describe
+//           both (rho = 1 smears the peak: pulls +-3.5 at 0-0.2 mm; small rho makes holes in the tails).
+//           u stretches the peak and compresses the tails; the density is transformed back with du/dtauz.
+//           s = 0.3 mm, rho = 1.5 maximise the 2-fold cross-validated sWeighted likelihood in all pT bins.
+// Source: sPlotDsBkg (sPlot method) or tauzSBData (sidebands), restricted to the tauz range.
+// RooKeysPdf cannot take negative weights (the adaptive bandwidth becomes NaN everywhere), and dropping
+// the negative background sWeights leaves the J/psi under the background (~15% of the template).
+// So two KDEs are built, one from the w > 0 events and one from the w < 0 events (with |w|), and the
+// template is W+ K+(tauz) - W- K-(tauz), tabulated in 0.01 mm bins (clamped at a tiny positive value)
+// and used as a RooHistPdf (2nd order interpolation).
+void buildKeysTauzBkg(RooWorkspace* ws, map<string, string>& parIni) {
+  RooRealVar* tauz = ws->var("tauz");
+  RooAbsData* src = ws->data("sPlotDsBkg");
+  if (!src) src = ws->data("tauzSBData");
+  if (!src) { cout << "[ERROR] buildKeysTauzBkg: no background dataset (sPlotDsBkg / tauzSBData) in the workspace" << endl; return; }
+
+  std::vector<std::string> opt = splitString(parIni["modelNpr_tauzBkg"], ',');
+  const std::string mirrorStr = opt.size() > 1 ? opt[1] : "MirrorBoth";
+  const double rho = opt.size() > 2 ? std::stod(opt[2]) : 1.5;
+  const double sTr = opt.size() > 3 ? std::stod(opt[3]) : 0.3;
+  auto toU = [sTr](double t) { return sTr > 0 ? std::asinh(t / sTr) : t; };
+  auto jac = [sTr](double t) { return sTr > 0 ? 1. / std::sqrt(t * t + sTr * sTr) : 1.; };
+  RooRealVar u("tauzKeysU", "asinh(tauz/s)", toU(tauz->getMin()), toU(tauz->getMax()));
+  RooKeysPdf::Mirror mirror = RooKeysPdf::MirrorBoth;
+  if (mirrorStr == "NoMirror") mirror = RooKeysPdf::NoMirror;
+  else if (mirrorStr == "MirrorLeft") mirror = RooKeysPdf::MirrorLeft;
+  else if (mirrorStr == "MirrorRight") mirror = RooKeysPdf::MirrorRight;
+  else if (mirrorStr == "MirrorAsymLeft") mirror = RooKeysPdf::MirrorAsymLeft;
+  else if (mirrorStr == "MirrorAsymRight") mirror = RooKeysPdf::MirrorAsymRight;
+  else if (mirrorStr == "MirrorAsymBoth") mirror = RooKeysPdf::MirrorAsymBoth;
+  else if (mirrorStr != "MirrorBoth") cout << "[WARNING] buildKeysTauzBkg: unknown mirror option " << mirrorStr << ", using MirrorBoth" << endl;
+
+  RooDataSet dPos("keysDataPosTauzBkg", "w > 0", RooArgSet(u), RooFit::WeightVar());
+  RooDataSet dNeg("keysDataNegTauzBkg", "|w|, w < 0", RooArgSet(u), RooFit::WeightVar());
+  for (int i = 0; i < src->numEntries(); i++) {
+    const RooArgSet* row = src->get(i);
+    const double w = src->weight();
+    const double t = static_cast<RooRealVar*>(row->find("tauz"))->getVal();
+    if (t < tauz->getMin() || t > tauz->getMax() || w == 0) continue;
+    u.setVal(toU(t));
+    if (w > 0) dPos.add(RooArgSet(u), w);
+    else dNeg.add(RooArgSet(u), -w);
+  }
+  const double wPos = dPos.sumEntries(), wNeg = dNeg.sumEntries();
+  RooKeysPdf kPos("keysPosTauzBkg", "KDE of the w > 0 events", u, dPos, mirror, rho);
+  std::unique_ptr<RooKeysPdf> kNeg;
+  if (dNeg.numEntries() > 1) kNeg = std::make_unique<RooKeysPdf>("keysNegTauzBkg", "KDE of the w < 0 events", u, dNeg, mirror, rho);
+
+  const int nBinsTpl = std::lround((tauz->getMax() - tauz->getMin()) / 0.01);
+  TH1D hTpl("hKeysTauzBkg", "", nBinsTpl, tauz->getMin(), tauz->getMax());
+  const RooArgSet nset(u);
+  double vMax = 0.; int nNeg = 0;
+  for (int i = 1; i <= nBinsTpl; i++) {
+    const double t = hTpl.GetBinCenter(i);
+    u.setVal(toU(t));
+    double v = wPos * kPos.getVal(&nset);
+    if (kNeg) v -= wNeg * kNeg->getVal(&nset);
+    v *= jac(t);
+    if (!(v > 0)) nNeg++;
+    hTpl.SetBinContent(i, v);
+    vMax = std::max(vMax, v);
+  }
+  for (int i = 1; i <= nBinsTpl; i++) if (!(hTpl.GetBinContent(i) > 1e-6 * vMax)) hTpl.SetBinContent(i, 1e-6 * vMax);
+
+  RooDataHist dhTpl("dhKeysTauzBkg", "tauz bkg template", RooArgList(*tauz), &hTpl);
+  RooHistPdf tpl("tauzBkgPDF", "RooKeysPdf tauz background template", RooArgSet(*tauz), dhTpl, 2);
+  cout << "[INFO] buildKeysTauzBkg: template from " << src->GetName() << ": " << dPos.numEntries() << " events w > 0 (sum " << wPos << "), "
+       << dNeg.numEntries() << " events w < 0 (sum " << -wNeg << "), mirror = " << mirrorStr << ", rho = " << rho << ", s = " << sTr
+       << ", " << nNeg << "/" << nBinsTpl << " bins clamped (W+K+ - W-K- <= 0)" << endl;
+  ws->import(tpl, RooFit::RecycleConflictNodes(), RooFit::Silence());
 }
 // legacy
 // downside in new version: would have to be defined seperately for each possible resolution function...
@@ -291,18 +416,14 @@ void buildPDF_tauzSig(RooWorkspace* ws, map<string, string> parIni){
 */
 void buildPDF_tauzSig(RooWorkspace* ws, map<string, string> parIni) {
   if (parIni["modelNpr_tauzSig"] == "SingleSidedDecay") {
-    // resolution Gaussians
-    ws->factory("Decay::tauzNprGaus0(tauz, lambdaDssNpr_tauzSig, gauss0, RooDecay::SingleSided)");
-    ws->factory("Decay::tauzNprGaus1(tauz, lambdaDssNpr_tauzSig, gauss1, RooDecay::SingleSided)");
-    ws->factory("Decay::tauzNprGaus2(tauz, lambdaDssNpr_tauzSig, gauss2, RooDecay::SingleSided)");
-    const bool fourGauss = (nGaussTauzRes(parIni) == 4); // Gauss4 or Gauss4VarMeans
-    if (fourGauss) { ws->factory("Decay::tauzNprGaus3(tauz, lambdaDssNpr_tauzSig, gauss3, RooDecay::SingleSided)"); }
+    // resolution Gaussians: one decay per Gaussian, same fractions as the prompt resolution
+    const int nGauss = nGaussTauzRes(parIni); // 2, 3 or 4 (also VarMeans)
+    for (int i = 0; i < nGauss; i++) ws->factory(Form("Decay::tauzNprGaus%d(tauz, lambdaDssNpr_tauzSig, gauss%d, RooDecay::SingleSided)", i, i));
 
     // non-prompt
-    // TODO: to be validated still !!!
-    // ws->factory("SUM::tauzNprSigPDF(fGaus0_tauzRes*tauzNprGaus0, fGaus1_tauzRes*tauzNprGaus1, tauzNprGaus2)");
-    if (fourGauss) { ws->factory("SUM::tauzNprSigPDF(fGaus0_tauzRes*tauzNprGaus0, fGaus1_tauzRes*tauzNprGaus1, fGaus2_tauzRes*tauzNprGaus2, fGaus1m012_tauzRes*tauzNprGaus3)"); }
-    else { ws->factory("SUM::tauzNprSigPDF(fGaus0_tauzRes*tauzNprGaus0, fGaus1_tauzRes*tauzNprGaus1, tauzNprGaus2)"); }
+    if (nGauss == 4) { ws->factory("SUM::tauzNprSigPDF(fGaus0_tauzRes*tauzNprGaus0, fGaus1_tauzRes*tauzNprGaus1, fGaus2_tauzRes*tauzNprGaus2, fGaus1m012_tauzRes*tauzNprGaus3)"); }
+    else if (nGauss == 3) { ws->factory("SUM::tauzNprSigPDF(fGaus0_tauzRes*tauzNprGaus0, fGaus1_tauzRes*tauzNprGaus1, tauzNprGaus2)"); }
+    else { ws->factory("SUM::tauzNprSigPDF(fGaus0_tauzRes*tauzNprGaus0, tauzNprGaus1)"); }
 
     // resolution Gaussians: different approach
     // also comment out the 3 Gaussians above
@@ -343,9 +464,15 @@ void buildPDF_2D(RooWorkspace* ws, bool isMC) {
   }
 
   if (!isMC) {
-    ws->factory("PROD::tauzMassPrBkgPDF(tauzPrBkgPDF, bkgPDF_mass)");
-    ws->factory("PROD::tauzMassNprBkgPDF(tauzNprBkgPDF, bkgPDF_mass)");
-    ws->factory("SUM::tauzMassTotBkgPDF(fb_tauzBkg*tauzMassNprBkgPDF, tauzMassPrBkgPDF)"); // b_bkg_tauzMass
+    if (!ws->pdf("tauzPrBkgPDF")) {
+      // RooKeysPdf template (modelNpr_tauzBkg = Keys): the background tauz shape is the template itself
+      ws->factory("PROD::tauzMassTotBkgPDF(tauzBkgPDF, bkgPDF_mass)");
+    }
+    else {
+      ws->factory("PROD::tauzMassPrBkgPDF(tauzPrBkgPDF, bkgPDF_mass)");
+      ws->factory("PROD::tauzMassNprBkgPDF(tauzNprBkgPDF, bkgPDF_mass)");
+      ws->factory("SUM::tauzMassTotBkgPDF(fb_tauzBkg*tauzMassNprBkgPDF, tauzMassPrBkgPDF)"); // b_bkg_tauzMass
+    }
     
     ws->factory("SUM::totPDF_2D(fJpsi_tauzMass*tauzMassTotJpsiPDF, fPsi2s_tauzMass*tauzMassTotPsi2sPDF, fBkg_tauzMass*tauzMassTotBkgPDF)");
   }
@@ -372,7 +499,9 @@ void setDefaultParameters(map<string, string>& parIni, double nEntriesDS) {
   varMap["fBkg_tauzMass"] = {0.1*nEntriesDS, 0, 2.0*nEntriesDS};
   
   varMap["fJpsi_mass"] = {0.01*nEntriesDS, 0, 2.0*nEntriesDS}; // upper bound can be increased if MC fits are not converging
-  varMap["fPsi2s_mass"] = {0.0001*nEntriesDS, 0, 0.2*nEntriesDS};
+  // psi(2S): at most 3% of all dimuons in the mass window (physical yield < 1%). The old 20% let the
+  // psi(2S) Gaussian fill a dip of a badly converged background (pO 0-20 GeV ChevPol2: N = 1110 = 6%).
+  varMap["fPsi2s_mass"] = {0.002*nEntriesDS, 0, 0.03*nEntriesDS};
   varMap["fBkg_mass"] = {0.1*nEntriesDS, 0, 2.0*nEntriesDS};
   
   varMap["mean_mass"] = {3.096, 2.95, 3.2};
@@ -394,6 +523,20 @@ void setDefaultParameters(map<string, string>& parIni, double nEntriesDS) {
     varMap["A_mass"] = {2.0, 0.0, 10.3};
     varMap["B_mass"] = {0.2, 0.0001, 10.0};
     varMap["C_mass"] = {0.5, -1.0, 10.0};
+  }
+
+  // Exponential-type backgrounds (mass in GeV/c^2, fit range 2.4-4 GeV/c^2).
+  // DoubleExp: expA is the steep low-mass component, expB the slow tail. Separate ranges stop them swapping.
+  if (parIni["modelBkg_mass"] == "Exp" || parIni["modelBkg_mass"] == "ExpPowLaw") {
+    varMap["expA_mass"] = {-1.0, -10.0, 5.0};
+  }
+  if (parIni["modelBkg_mass"] == "DoubleExp") {
+    varMap["expA_mass"] = {-3.0, -15.0, -0.5};
+    varMap["expB_mass"] = {-0.5, -3.0, 3.0};
+    varMap["fExp_mass"] = {0.5, 0.0, 1.0};
+  }
+  if (parIni["modelBkg_mass"] == "ExpPowLaw") {
+    varMap["powN_mass"] = {2.0, -10.0, 20.0};
   }
 
   // All tau_z lengths below (means, widths, decay lengths) are in mm (= c * old ns values, c = 299.792458 mm/ns)
@@ -420,12 +563,17 @@ void setDefaultParameters(map<string, string>& parIni, double nEntriesDS) {
     varMap["sigma3_tauzRes"] = {0.13491, 0.05996, 0.89938};
     varMap["fGaus2_tauzRes"] = {0.05, 0, 1};
   }
-  // Variable means (Gauss3VarMeans / Gauss4VarMeans). The start value is replaced by xMaxRes before
-  // the resolution fit; the ranges are kept. The wider Gaussians get a wider range for their mean.
+  // Variable means (Gauss3VarMeans / Gauss4VarMeans), only used when the config has no value.
+  // Based on the pp l_z resolution fits: the core mean is ~0 and the wider Gaussians have increasingly
+  // negative means (pp: -0.003, -0.06, -0.10, -0.9 mm). Upper bound 0 for the non-core means, so a wide
+  // Gaussian cannot shift to positive tau_z and absorb the non-prompt component.
+  // All means are pinned at these start values in the 1st step (initVarMeansTauzRes).
   if (varMeansTauzRes(parIni)) {
-    const double meanHalfRange[4] = {0.05996, 0.14990, 0.29979, 0.59958}; // mm (0.0002/0.0005/0.001/0.002 ns)
+    const double meanIni[4][3] = {{-0.005, -0.03, 0.01}, {-0.05, -0.15, 0}, {-0.1, -0.5, 0}, {-0.7, -1.5, 0}};
     for (int i = 0; i < nGauss; i++) {
-      varMap[Form("mean%d_tauzRes", i)] = {0, -meanHalfRange[i], meanHalfRange[i]};
+      // the last (widest) Gaussian always gets the tail values
+      const int k = (i == nGauss - 1) ? 3 : i;
+      varMap[Form("mean%d_tauzRes", i)] = {meanIni[k][0], meanIni[k][1], meanIni[k][2]};
     }
   }
 
@@ -448,7 +596,7 @@ void setDefaultParameters(map<string, string>& parIni, double nEntriesDS) {
   varMap["lambdaDssNpr_tauzBkg"] = {1.4990, 0.29979, 8.9938};
   varMap["lambdaDfNpr_tauzBkg"] = {1.4990, 0.29979, 8.9938};
   varMap["lambdaDdsNpr_tauzBkg"] = {0.35975, 0.089938, 1.4990};
-  
+
   for (auto it = varMap.begin(); it != varMap.end(); ++it) {
     cout << "[INFO] adding the input file parameters for " << it->first << endl;
     if (parIni.count(it->first)==0 || parIni[it->first]=="") {
@@ -472,6 +620,9 @@ void fixParPDF(RooWorkspace* ws, RooFitResult* fitResult, map<string, string> &p
   std::vector<std::string> startPars;  // 1D values used only as floating start values
   double bias = 0.;
   if (fromMassPDF) {
+    // psi(2S) yield of the 1D mass fit: the 2D fit cannot constrain the psi(2S) (yield ~1-2% of the J/psi),
+    // so its 2D yield is fixed to this value (see the 2D section in SignalExtraction.C)
+    fixedPars.push_back("fPsi2s_mass");
     if (parIni["modelSig_mass"]=="Gauss") {
       fixedPars.push_back("mean_mass");
       fixedPars.push_back("sigma_mass");
@@ -511,6 +662,18 @@ void fixParPDF(RooWorkspace* ws, RooFitResult* fitResult, map<string, string> &p
       fixedPars.push_back("B_mass");
       fixedPars.push_back("C_mass");
     }
+    else if (parIni["modelBkg_mass"]=="Exp") {
+      fixedPars.push_back("expA_mass");
+    }
+    else if (parIni["modelBkg_mass"]=="DoubleExp") {
+      fixedPars.push_back("expA_mass");
+      fixedPars.push_back("expB_mass");
+      fixedPars.push_back("fExp_mass");
+    }
+    else if (parIni["modelBkg_mass"]=="ExpPowLaw") {
+      fixedPars.push_back("expA_mass");
+      fixedPars.push_back("powN_mass");
+    }
   }
   else if (fromTauzResPDF) {
     if (parIni["model_tauzRes"] == "extCB" || parIni["model_tauzRes"] == "CB") {
@@ -524,7 +687,18 @@ void fixParPDF(RooWorkspace* ws, RooFitResult* fitResult, map<string, string> &p
       const int nGauss = nGaussTauzRes(parIni);
       // Means are always fixed after the 1st step (also in the 2nd step, as for the common mean).
       // biasedPars.push_back("mean_tauzRes"); // why does this not work when mean_tauzRes is constant ?
-      if (varMeansTauzRes(parIni)) { for (int i = 0; i < nGauss; i++) fixedPars.push_back(Form("mean%d_tauzRes", i)); }
+      // Variable means, 2nd (non-prompt) step: the core and middle means float in their config range,
+      // starting from the 1st-step (pinned) values; both sides of the peak constrain them here. The
+      // widest (tail) Gaussian carries ~2% of the events over +-6 mm: its mean is not constrained
+      // (it flips between its limits) and stays pinned. In the 2D fit all means are fixed.
+      if (varMeansTauzRes(parIni)) {
+        for (int i = 0; i < nGauss; i++) {
+          // modelTailMean_tauzRes = Float (config column): the tail mean floats in the 2nd step as well
+          const bool floatMean = (i < nGauss - 1) || parIni["modelTailMean_tauzRes"] == "Float";
+          if (fromNpTauzResPDF && floatMean) startPars.push_back(Form("mean%d_tauzRes", i));
+          else fixedPars.push_back(Form("mean%d_tauzRes", i));
+        }
+      }
       else { fixedPars.push_back("mean_tauzRes"); }
       // Widths and fractions: fixed for the 2D fit, biased for the 2nd (non-prompt) step
       std::vector<std::string> shapePars;
@@ -549,6 +723,8 @@ void fixParPDF(RooWorkspace* ws, RooFitResult* fitResult, map<string, string> &p
 }
 
   else if (fromTauzBkgPDF) {
+    // Keys template: no background parameters
+    if (keysTauzBkg(parIni)) return;
     if (parIni["modelNpr_tauzBkg"] == "TripleDecay") {
       fixedPars.push_back("fDfssNpr_tauzBkg");
       fixedPars.push_back("fDNpr_tauzBkg");
@@ -629,6 +805,7 @@ void fixParPDF(RooWorkspace* ws, RooFitResult* fitResult, map<string, string> &p
 
         double val = std::min(std::max(fixValues[par], var->getMin()), var->getMax());
         var->setVal(val);
+        var->setConstant(kFALSE); // e.g. the VarMeans means were pinned in the 1st step
         cout << "[INFO] Starting " << par << " = " << var->getVal()
              << ", range = [" << var->getMin() << ", " << var->getMax()
              << "], constant = " << var->isConstant() << endl;

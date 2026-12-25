@@ -1,0 +1,7 @@
+pt;y;cent;chi2;fitStat;doIterativeFit;model_tauzRes;sigma0_tauzRes;sigma1_tauzRes;sigma2_tauzRes;fGaus0_tauzRes;fGaus1_tauzRes;modelNpr_tauzSig;modelNpr_tauzBkg;b_jpsi_tauzMass;lambdaDssNpr_tauzSig;modelBkg_mass;
+0-20;2.5-3.6;0-100;0-50;todo;false;Gauss3;[0.13491,0.029979,1.499];[0.29979,0.1499,5.9958];[1.1992,0.29979,29.979];[0.3,0,1];[0.06,0,1];SingleSidedDecay;TripleDecay;;;VWG;
+0-1;2.5-3.6;0-100;0-25;todo;false;Gauss3;[0.089938,0.029979,0.59958];[0.23983,0.1499,0.89938];[2.8046];;;SingleSidedDecay;TripleDecay;[0.1,0.01,0.30];[0.47067,0.35975,1.499];VWG;
+1-2;2.5-3.6;0-100;0-25;todo;false;Gauss3;[0.089938,0.029979,0.17988];[0.23983,0.1499,0.89938];[2.8015];;;SingleSidedDecay;TripleDecay;[0.1,0.01,0.30];[0.47967,0.35975,1.499];VWG;
+2-4;2.5-3.6;0-100;0-35;todo;false;Gauss3;[0.089938,0.029979,0.20985];[0.23983,0.1499,0.89938];[2.8236];;;SingleSidedDecay;TripleDecay;[0.1,0.01,0.30];[0.44969,0.32977,1.499];VWG;
+4-6;2.5-3.6;0-100;0-40;todo;false;Gauss3;[0.089938,0.029979,0.17988];[0.23983,0.1499,0.89938];[2.4618];;;SingleSidedDecay;TripleDecay;[0.1,0.01,0.30];[0.38973,0.26981,0.89938];VWG;
+6-12;2.5-3.6;0-100;0-50;todo;false;Gauss3;[0.089938,0.029979,0.17988];[0.23983,0.13491,0.89938];[2.1516];;;SingleSidedDecay;TripleDecay;[0.1,0.01,0.30];[0.38973,0.26981,0.89938];VWG;
