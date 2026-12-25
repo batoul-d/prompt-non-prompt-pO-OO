@@ -21,6 +21,8 @@
 //    AccEffRatio_pT_<sp>.png, AccEffRatio_y_<sp>.png (np/p, only if both exist)
 //    (every plot also as .pdf, used by drawAllPlotsHtml.py)
 //    AccEffResults_<sp>.root                         (all histograms)
+//        hAccEffRatio_Pt_<sp>, hAccEffRatio_Rapidity_<sp>, hAccEffRatio_Integrated_<sp>
+//        = (A x eff)_np / (A x eff)_p, read by InputToResults.C (plotResult) to correct fb
 //
 //  Usage:
 //    root -l -b -q plotAccEffRatio.C
@@ -36,6 +38,7 @@
 #include <iostream>
 #include <iomanip>
 #include <algorithm>
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -109,6 +112,26 @@ void styleHist(TH1D *h, int color, int marker)
   h->SetMarkerColor(color);
   h->SetLineColor(color);
   h->SetLineWidth(2);
+}
+
+// ---------------------------------------------------------------
+// Integrated A x eff (all pT and y bins of the histograms) for one sample.
+// Uses the pT histograms; binomial error. false if not available.
+// ---------------------------------------------------------------
+bool getIntegratedAccEff(const std::string &tag, double &val, double &err)
+{
+  TH1D *hRec = readHist("PtHistogram" + tag + ".root", "hPt");
+  TH1D *hGen = readHist("PtHistogramMC" + tag + ".root", "hPt");
+  bool ok = hRec && hGen && hGen->Integral() > 0;
+  if (ok) {
+    const double nRec = hRec->Integral();
+    const double nGen = hGen->Integral();
+    val = nRec / nGen;
+    err = std::sqrt(std::max(0., val * (1. - val) / nGen));
+  }
+  delete hRec;
+  delete hGen;
+  return ok;
 }
 
 // ---------------------------------------------------------------
@@ -280,6 +303,25 @@ void processSpecies(const std::string &sp)
       std::cout << "[INFO] " << sp << ": only " << (hP ? "prompt" : "non-prompt")
                 << " available for " << var << ", no np/p ratio." << std::endl;
     }
+  }
+
+  // ---- integrated np/p ratio (used for fb vs centrality / chi2) ----
+  double aeP = 0, aePErr = 0, aeNP = 0, aeNPErr = 0;
+  if (getIntegratedAccEff(tagP, aeP, aePErr) && getIntegratedAccEff(tagNP, aeNP, aeNPErr) && aeP > 0) {
+    const double r = aeNP / aeP;
+    const double rErr = r * std::sqrt(std::pow(aePErr / aeP, 2) + std::pow(aeNP > 0 ? aeNPErr / aeNP : 0., 2));
+    TH1D *hInt = new TH1D(Form("hAccEffRatio_Integrated_%s", sp.c_str()),
+                          "(A#times#varepsilon)_{np} / (A#times#varepsilon)_{p}, integrated;;ratio", 1, 0., 1.);
+    hInt->SetDirectory(nullptr);
+    hInt->SetBinContent(1, r);
+    hInt->SetBinError(1, rErr);
+    std::cout << std::fixed << std::setprecision(4)
+              << "\n[INFO] " << sp << " integrated A x eff: prompt " << aeP << " +- " << aePErr
+              << ", non-prompt " << aeNP << " +- " << aeNPErr
+              << ", ratio np/p " << r << " +- " << rErr << std::endl;
+    if (!fOut) fOut = new TFile(Form("AccEffResults_%s.root", sp.c_str()), "RECREATE");
+    fOut->cd();
+    hInt->Write();
   }
 
   if (fOut) {

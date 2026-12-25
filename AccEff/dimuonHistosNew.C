@@ -202,9 +202,9 @@ void dimuonHistosNew(const char *inputFileList = "filelist.txt",
   bool excludeAmbig = false;
 //  bool excludeAmbig = true;
 
-  const int nBinsY = 4;
+  const int nBinsY = 8;
   const int nBinspT = 5;
-  double rapEdges[nBinsY+1] = {2.5, 2.75, 3, 3.25, 3.6};
+  double rapEdges[nBinsY+1] = {2.5, 2.625, 2.75, 2.875, 3.0, 3.125, 3.25, 3.425, 3.6};
   double ptEdges[nBinspT+1]  = {0, 1, 2, 4, 6, 12};
 //  double ptEdges[5]  = {0, 2, 5, 8, 20};
 

@@ -221,9 +221,9 @@ void dimuonHistosNewMC(const char *inputFileList = "filelist.txt",
   std::cout << "===================================================" << std::endl;
 
   // Define rapidity and pT binning
-  const int nBinsY = 4;
+  const int nBinsY = 8;
   const int nBinspT = 5;
-  double rapEdges[nBinsY+1] = {2.5, 2.75, 3, 3.25, 3.6};
+  double rapEdges[nBinsY+1] = {2.5, 2.625, 2.75, 2.875, 3.0, 3.125, 3.25, 3.425, 3.6};
   double ptEdges[nBinspT+1]  = {0, 1, 2, 4, 6, 12};
 
   TH1D *hRapidity = new TH1D("hRapidity", "Dimuon counts vs. rapidity;Rapidity y;Counts", nBinsY, rapEdges);
