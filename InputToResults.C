@@ -105,7 +105,22 @@ void signalExtraction(bool ispO, bool isMC, const char *caseName, const char *me
   vector< map<string, string> >  parIniVector;
   vector< map<string, double> >  allResults;
   
-  if (!addParameters(Form("inputFiles/initialPars_%s_%s%s_%s.txt", fitMass?(fitTauz?"tauz":"mass"):"tauz", ispO?"pO":"OO", isMC?"_MC":"", caseName), cutVector, parIniVector)) { return; } //if 1D fit on mass or tauz it reads the corresponding file, if it's 2D it reads the mass but the other variables get added from the default values and then they are fixed
+  if (!addParameters(Form("inputFiles/initialPars_%s_%s%s_%s.txt", fitMass?(fitTauz?"tauz":"mass"):"tauz", ispO?"pO":"OO", isMC?"_MC":"", caseName), cutVector, parIniVector)) { return; }
+  // The mass fit range (column 'mass') lives in the mass input file. The tauz and 2D steps read the
+  // tauz file, so take the range of the matching bin from the mass file of the same case.
+  if (fitTauz) {
+    vector< struct KinCuts > cutVectorMass; vector< map<string, string> > parIniVectorMass;
+    string massFile = Form("inputFiles/initialPars_mass_%s%s_%s.txt", ispO?"pO":"OO", isMC?"_MC":"", caseName);
+    if (std::filesystem::exists(massFile) && addParameters(massFile, cutVectorMass, parIniVectorMass)) {
+      for (auto& cut : cutVector)
+        for (const auto& cutM : cutVectorMass)
+          if (isEqualKinCuts(cut, cutM, ispO)) { cut.mass = cutM.mass; break; }
+    }
+  }
+  for (const auto& cut : cutVector) {
+    if (cut.mass.Min != kMassFitMinDefault || cut.mass.Max != kMassFitMaxDefault)
+      cout << "[INFO] pT " << cut.pt.Min << "-" << cut.pt.Max << ": mass fit range " << cut.mass.Min << "-" << cut.mass.Max << " GeV/c^2 (nominal " << kMassFitMinDefault << "-" << kMassFitMaxDefault << ")" << endl;
+  } //if 1D fit on mass or tauz it reads the corresponding file, if it's 2D it reads the mass but the other variables get added from the default values and then they are fixed
   // tauz background model from the gTauzBkgTemplate switch
   for (auto& parIni : parIniVector) {
     const bool cfgIsKeys = parIni["modelNpr_tauzBkg"].rfind("Keys", 0) == 0;
@@ -151,6 +166,12 @@ void signalExtraction(bool ispO, bool isMC, const char *caseName, const char *me
       RooRealVar* tauzDS = data ? dynamic_cast<RooRealVar*>(data->get()->find("tauz")) : nullptr;
       if (!data || !tauzDS || tauzDS->getMax() < 1.) {
         cout << "[WARNING] " << dsFileName << " has tau_z in ns (or no tau_z) -> remaking the dataset in mm" << endl;
+        fileIsGood = false;
+      }
+      // Older datasets were booked in 2.4-4.0 only: rebuild in the wider range for varied mass fit ranges
+      RooRealVar* massDS = data ? dynamic_cast<RooRealVar*>(data->get()->find("mass")) : nullptr;
+      if (fileIsGood && (!massDS || massDS->getMin() > kMassDatasetMin + 1e-6 || massDS->getMax() < kMassDatasetMax - 1e-6)) {
+        cout << "[WARNING] " << dsFileName << " has a mass range narrower than " << kMassDatasetMin << "-" << kMassDatasetMax << " -> remaking the dataset" << endl;
         fileIsGood = false;
       }
       if (doSideBands) {
@@ -250,7 +271,7 @@ void signalExtraction(bool ispO, bool isMC, const char *caseName, const char *me
 				  (int) cutVector[j].chi2.Max);
 
 
-    string dsCuts = Form("pt > %f && pt < %f && y > %f && y < %f && chi2_1 > %f && chi2_1 < %f && chi2_2 > %f && chi2_2 < %f && sign == 0",
+    string dsCuts = Form("pt > %f && pt < %f && y > %f && y < %f && chi2_1 > %f && chi2_1 < %f && chi2_2 > %f && chi2_2 < %f && sign == 0 && mass >= %f && mass <= %f",
 			 cutVector[j].pt.Min,
 			 cutVector[j].pt.Max,
 			 -1*cutVector[j].rap.Max,
@@ -258,7 +279,9 @@ void signalExtraction(bool ispO, bool isMC, const char *caseName, const char *me
 			 cutVector[j].chi2.Min,
 			 cutVector[j].chi2.Max,
 			 cutVector[j].chi2.Min,
-			 cutVector[j].chi2.Max);
+			 cutVector[j].chi2.Max,
+			 cutVector[j].mass.Min,
+			 cutVector[j].mass.Max);
     cout << "cutting on " << dsCuts << endl;
     
     RooWorkspace* ws = new RooWorkspace(Form("ws_fit%s%s_%s", fitMass?"Mass":"", fitTauz?"Tauz":"", rangeLabel.c_str()));
@@ -286,6 +309,8 @@ void signalExtraction(bool ispO, bool isMC, const char *caseName, const char *me
       cout << "[INFO] number of entries in the upper sideband dataset after reduction = " << cutDatasetUpperSideBand->numEntries() << endl;
     }
     ws->import(*cutDataset);
+    // the dataset is booked in kMassDatasetMin-kMassDatasetMax: normalise the mass PDFs in the fit range
+    ws->var("mass")->setRange(cutVector[j].mass.Min, cutVector[j].mass.Max);
     if (doSideBands) {
       ws->import(*cutDatasetPeak, RooFit::Rename("dataPeak"));
       ws->import(*cutDatasetLowerSideBand, RooFit::Rename("dataSBLow"));

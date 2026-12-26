@@ -12,7 +12,9 @@ import re
 # ============================================================
 
 if len(sys.argv) < 3:
-    print("Usage: python drawAllPlotsHtml.py PO_CASE_NAME OO_CASE_NAME [DRAW_DIAGNOSTICS] [MC] [ACC_EFF]")
+    print("Usage: python drawAllPlotsHtml.py PO_CASE_NAME OO_CASE_NAME [DRAW_DIAGNOSTICS] [MC] [ACC_EFF]"
+          " [DO_SYSTEMATICS] [PLOT_ALL_CASES] [PO_SYST_CASES] [OO_SYST_CASES]")
+    print("  *_SYST_CASES: comma-separated '<source>:<case>' entries (as in run_code.sh)")
     sys.exit(1)
 
 PO_CASE_NAME = sys.argv[1]
@@ -35,6 +37,34 @@ DRAW_ACC_EFF = (
     len(sys.argv) > 5
     and sys.argv[5].lower() in ("true", "1", "yes", "y")
 )
+
+def bool_arg(i):
+    return len(sys.argv) > i and sys.argv[i].lower() in ("true", "1", "yes", "y")
+
+
+def syst_cases_arg(i):
+    """'<source>:<case>,...' -> [(source, case), ...]"""
+    if len(sys.argv) <= i:
+        return []
+    out = []
+    for item in sys.argv[i].split(","):
+        item = item.strip()
+        if not item:
+            continue
+        source, _, case = item.rpartition(":")
+        out.append((source or "other", case))
+    return out
+
+
+# Optional 6th-9th arguments: systematics (see run_code.sh)
+DO_SYSTEMATICS = bool_arg(6)
+PLOT_ALL_CASES = bool_arg(7)
+PO_SYST_CASES = syst_cases_arg(8) if DO_SYSTEMATICS else []
+OO_SYST_CASES = syst_cases_arg(9) if DO_SYSTEMATICS else []
+
+# Output of systematics.C (the final fb plot is made also without systematics)
+PO_SYST_DIR = Path("output/systematics_pO")
+OO_SYST_DIR = Path("output/systematics_OO")
 
 PO_PLOTS = Path(f"output/outputFits_pO_{PO_CASE_NAME}")
 OO_PLOTS = Path(f"output/outputFits_OO_{OO_CASE_NAME}")
@@ -452,6 +482,70 @@ if DRAW_DIAGNOSTICS:
 
 # Summary plots
 po_summary_html = summary_plots_to_html(SUMMARY_PLOTS, "pO")
+
+
+# ============================================================
+# FINAL fb AND SYSTEMATICS
+# ============================================================
+
+def final_fb_to_html():
+    plots = [d / f"finalFb_{sysname}.pdf" for d, sysname in ((PO_SYST_DIR, "pO"), (OO_SYST_DIR, "OO"))]
+    plots = [p for p in plots if p.is_file()]
+    if not plots:
+        return "<p>No final fb plots found (run systematics.C).</p>"
+    return "\n".join(image_to_html(p) for p in plots)
+
+
+def systematics_section_html():
+    if not DO_SYSTEMATICS:
+        return ""
+    parts = ["<h2>Systematic uncertainties on fb</h2>",
+             "<p>Every case is a full rerun with one variation. Per pT bin: deviation = "
+             "(fb<sub>case</sub> &minus; fb<sub>nominal</sub>) / fb<sub>nominal</sub>. "
+             "Per source: the largest |deviation| of its cases. Total: sources in quadrature.</p>"]
+    for sysname, syst_dir, cases in (("pO", PO_SYST_DIR, PO_SYST_CASES), ("OO", OO_SYST_DIR, OO_SYST_CASES)):
+        if not cases:
+            continue
+        case_list = ", ".join(f"{html.escape(src)}: {html.escape(c)}" for src, c in cases)
+        plots = sorted(syst_dir.glob(f"fbVsCase_{sysname}_pt_*.pdf"),
+                       key=lambda p: [float(x) for x in re.findall(r"pt_([\d.]+)_([\d.]+)", p.name)[0]])
+        plots_html = "\n".join(image_to_html(p) for p in plots) or "<p>No fb-vs-case plots found.</p>"
+        parts.append(f"""
+<h3>{sysname} &mdash; fb per case</h3>
+<p>Cases: {case_list}</p>
+<div class="plot-row">
+    {plots_html}
+</div>
+<h3>{sysname} &mdash; systematics table</h3>
+<div class="table-container">
+    {table_to_html(syst_dir / f"systematics_{sysname}.tsv")}
+</div>""")
+    return "\n".join(parts)
+
+
+def all_cases_html(kind):
+    """Fit plots (kind='fits') or summary plots (kind='summary') of every systematic case."""
+    if not (DO_SYSTEMATICS and PLOT_ALL_CASES):
+        return ""
+    parts = []
+    for sysname, cases in (("pO", PO_SYST_CASES), ("OO", OO_SYST_CASES)):
+        for source, case in cases:
+            if kind == "fits":
+                body = plots_to_html(Path(f"output/outputFits_{sysname}_{case}"), diagnostics=False)
+            else:
+                body = summary_plots_to_html(Path(f"output/summaryPlots_{sysname}_{case}"), sysname)
+            parts.append(f"""
+<h3>{sysname} &mdash; {html.escape(case)} <span style="font-weight:normal">({html.escape(source)})</span></h3>
+<div class="plot-row">
+    {body}
+</div>""")
+    return "\n".join(parts)
+
+
+final_fb_html = final_fb_to_html()
+systematics_html = systematics_section_html()
+all_cases_fits_html = all_cases_html("fits")
+all_cases_summary_html = all_cases_html("summary")
 oo_summary_html = summary_plots_to_html(SUMMARY_PLOTS, "OO")
 
 # Nominal numerical tables
@@ -789,6 +883,18 @@ h4 {{
 
 
 <!-- ========================================================
+     FINAL fb (nominal, stat. + syst. when DO_SYSTEMATICS)
+     ======================================================== -->
+
+<h2>Final fb</h2>
+<div class="plot-row">
+    {final_fb_html}
+</div>
+
+{systematics_html}
+
+
+<!-- ========================================================
      NORMAL FIT PLOTS
      ======================================================== -->
 
@@ -803,6 +909,8 @@ h4 {{
 <div class="plot-row">
     {oo_plots_html}
 </div>
+
+{all_cases_fits_html}
 
 
 <!-- ========================================================
@@ -827,6 +935,8 @@ h4 {{
 <div class="plot-row">
     {oo_summary_html}
 </div>
+
+{all_cases_summary_html}
 
 
 <!-- ========================================================

@@ -37,6 +37,12 @@
 const double kTauzNsToMm = 299.792458;              // speed of light in mm/ns
 const double kTauzDatasetMax = 0.07 * kTauzNsToMm;  // dataset booked in +-20.99 mm (was +-0.07 ns)
 const double kTauzQAMax = 0.02 * kTauzNsToMm;       // QA histograms +-5.996 mm (was +-0.02 ns)
+// Mass: the dataset is booked wider than the fit range, so the fit range can be varied per case
+// (column 'mass' in the mass input file, e.g. 2.3-3.9; used for the mass-range systematic).
+const double kMassDatasetMin = 2.2;
+const double kMassDatasetMax = 4.2;
+const double kMassFitMinDefault = 2.4;  // nominal fit range if the input file has no 'mass' column
+const double kMassFitMaxDefault = 4.0;
 #include "RooAddPdf.h"
 #include "RooChebychev.h"
 #include "RooGaussian.h"
@@ -359,7 +365,7 @@ std::array<RooDataSet*, 4> createDataset(bool ispO, bool isMC, const char *metho
     fChain->SetBranchAddress("fIsCorrectAssoc2", &fIsCorrectAssoc2);
   }
 
-  RooRealVar* mass = new RooRealVar("mass", "Mass_{#mu^{+}#mu^{-}}", 2.4, 4.0, "GeV/c^{2}");
+  RooRealVar* mass = new RooRealVar("mass", "Mass_{#mu^{+}#mu^{-}}", kMassDatasetMin, kMassDatasetMax, "GeV/c^{2}");
   RooRealVar* pt = new RooRealVar("pt", "p_{T, #mu^{+}#mu^{-}}", 0, 20, "GeV/c");
   RooRealVar* y = new RooRealVar("y", "y_{#mu^{+}#mu^{-}}", -5, -2);
   RooRealVar* sign = new RooRealVar("sign", "dimuon sign", -3, 3);
@@ -563,7 +569,7 @@ std::array<RooDataSet*, 4> createDataset(bool ispO, bool isMC, const char *metho
     chi2_1->setVal(fChi2MatchMCHMFT1);
     chi2_2->setVal(fChi2MatchMCHMFT2);
 
-    if (fMass >= 2.4 && fMass <= 4.0) {
+    if (fMass >= kMassDatasetMin && fMass <= kMassDatasetMax) {  // each fit cuts to its own mass range
       mass->setVal(fMass);
       data->add(*varSet);
     }
@@ -589,7 +595,7 @@ std::array<RooDataSet*, 4> createDataset(bool ispO, bool isMC, const char *metho
   }
 
   cout << "Main dataset:" << endl;
-  cout << "  Full mass region: " << data->numEntries() << " events (2.4 < m < 4.0 GeV/c^2)" << endl;
+  cout << "  Full mass region: " << data->numEntries() << " events (" << kMassDatasetMin << " < m < " << kMassDatasetMax << " GeV/c^2)" << endl;
 
   if (isMC) {
     cout << endl;
@@ -762,6 +768,7 @@ typedef struct KinCuts {
   MinMax pt;
   MinMax rap;
   MinMax chi2;
+  MinMax mass;  // mass fit range (GeV/c^2)
 } KinCuts;
 
 bool isEqualKinCuts(struct KinCuts cutA, struct KinCuts cutB, bool ispO) {
@@ -826,6 +833,9 @@ bool setParameters(map<string, string> row, struct KinCuts& cut, map<string, str
 
   cut.cent.Start = 0;
   cut.cent.End = 100;
+
+  cut.mass.Min = kMassFitMinDefault;
+  cut.mass.Max = kMassFitMaxDefault;
   
   // set parameters from file
   for(map<string, string>::iterator col=row.begin(); col!=row.end(); ++col) {
@@ -866,6 +876,19 @@ bool setParameters(map<string, string> row, struct KinCuts& cut, map<string, str
       }  
       cut.chi2.Min = v.at(0); 
       cut.chi2.Max = v.at(1);
+    }
+    else if (label=="mass"){
+      // optional mass fit range, e.g. 2.3-3.9 (empty = nominal)
+      if (col->second=="") continue;
+      std::vector<double> v;
+      if(!parseString(col->second, "-", v) || v.size()!=2 || v.at(0) >= v.at(1)) {
+        cout << "[ERROR] Input column 'mass' has invalid value (use e.g. 2.3-3.9): " << col->second << endl; return false;
+      }
+      if (v.at(0) < kMassDatasetMin - 1e-9 || v.at(1) > kMassDatasetMax + 1e-9) {
+        cout << "[ERROR] mass range " << col->second << " is outside the dataset range [" << kMassDatasetMin << ", " << kMassDatasetMax << "]" << endl; return false;
+      }
+      cut.mass.Min = v.at(0);
+      cut.mass.Max = v.at(1);
     }
     else if (label=="cent"){
       if (col->second=="" || col->second.find("-")==std::string::npos) {
