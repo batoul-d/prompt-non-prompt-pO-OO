@@ -478,9 +478,15 @@ void compareDataAndMCfitParams(
     const char* caseName_pO_data,
     const char* caseName_pO_MC,
     const char* caseName_OO_data,
-    const char* caseName_OO_MC)
+    const char* caseName_OO_MC,
+    const char* outDir = "plots",   // e.g. a separate directory for the summary plots of a systematic case
+    bool dopO = true,
+    bool doOO = true)
 {
     gStyle->SetOptStat(0);
+    outputDir = outDir;
+    use_pO = dopO;
+    use_OO = doOO;
 
     // ========================================================
     // CONSTRUCT INPUT FILENAMES FROM ARGUMENTS

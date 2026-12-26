@@ -124,13 +124,12 @@ map<string, double> SignalExtraction1Fit(map<string, string>& parIni, RooWorkspa
 
   // Number of bins to be drawn (does not affect fitting)
   // For now: hardcoded bins in the BINNED fit case
-  int nBinsMass = 80; // used for mass only
   int nBins = 100; // used for tauz only
 
-  // Set range for plotting and fitting the mass
-  // Make sure to also modify this accordingly in the inputUtils.h !!
-  double massMin = 2.4;
-  double massMax = 4.0;
+  // Range for plotting and fitting the mass: per bin from the input file (column 'mass', nominal 2.4-4.0)
+  double massMin = cutVector.mass.Min;
+  double massMax = cutVector.mass.Max;
+  int nBinsMass = (int) std::lround((massMax - massMin) / 0.02); // used for mass only: 20 MeV bins (80 for 2.4-4.0)
 
   // Set range for plotting the tau_z (all tau_z values in mm, see kTauzNsToMm in inputUtils.h)
   // pO zoom: 1.499 mm (0.005 ns)
@@ -352,8 +351,8 @@ map<string, double> SignalExtraction1Fit(map<string, string>& parIni, RooWorkspa
 
           RooArgSet massSet(*mass);
           mass->setRange("peak", 2.9, 3.2);
-          mass->setRange("lowSB", 2.4, 2.8);
-          mass->setRange("highSB", 3.4, 4.0);
+          mass->setRange("lowSB", massMin, 2.8);
+          mass->setRange("highSB", 3.4, massMax);
 
           // Integral of the background PDF in the peak region
           double bkgPeakIntegral = bkgPDF->createIntegral(*mass, RooFit::NormSet(*mass), RooFit::Range("peak"))->getVal();
